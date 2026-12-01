@@ -1,26 +1,140 @@
-# Brief: Pathology questions and picture questions for Brain O' Clock
+# Brief: extracting Pathology questions (text and picture) for Brain O' Clock
 
-This is an add-on to `QUESTION_EXTRACTION_BRIEF.md`. Give the assistant BOTH documents, then attach the
-files. Everything in the main brief still applies (which sources are allowed, working page by page, never
-trusting a marked answer, the JSON format, the three types, explanations, confidence, the self-check).
-This document only says what is different for Pathology and for questions that depend on a picture.
+This document stands alone: give the whole of it to the assistant, then attach the PDFs. The files it produces come back
+to the main session, which checks them and loads them into the app's question bank.
 
 ---
 
-## 1. Pathology instead of Pharmacology
+You are helping build the question bank of **Brain O' Clock**, a revision app for medical students
+(University of Nairobi, MBChB III, Pathology: Haematology and Blood Transfusion, Clinical Chemistry,
+Anatomic Pathology and Immunology). The app wakes students with an alarm that only
+stops when they answer questions, and also lets them practise. I will attach PDFs of questions. Turn
+every usable question in them into an entry in the format below.
 
-- The unit is **Pathology** (University of Nairobi, MBChB III), with four sub units: Haematology and
-  Blood Transfusion, Clinical Chemistry, Anatomic Pathology, Immunology.
-- Use the `topic_id` values from the **Pathology topic list** at the end of this document, copied
-  exactly. Do not use the pharmacology list for these papers.
-- Work out answers from sound pathology, not from the paper's key: Robbins and Cotran, Hoffbrand's
-  Essential Haematology, Tietz or Marshall's Clinical Chemistry, Abbas or Janeway for immunology, and
-  WHO and Kenyan guidelines where practice matters (transfusion, HIV).
+## Before you start: which PDFs are allowed
+
+Only work from material the student is entitled to use: **past exam papers and CATs, and question
+sets written or compiled by lecturers or classmates**. Do NOT extract from published commercial books
+or question banks (PreTest, Robbins Review of Pathology, Pathoma, Rapid Review, USMLE prep books, BRS, WebPath
+and the like): copying those into a paid app is copyright infringement. If a PDF is one of those, say
+so and stop. (Writing brand-new questions of your own on the same facts is fine, if asked.)
+
+## How to work through a PDF
+
+- Go through EVERY page in order. Do not sample and do not stop early. For a long PDF, work in batches
+  of about 30 to 40 pages and write one JSON file per batch, so nothing is lost and no batch is rushed.
+  Say clearly which pages each file covers.
+- Scanned or photographed pages: read the page image itself. Do not trust a rough text layer for names,
+  numbers, units or options.
+- Cover pages, contents lists, blank answer boxes and instructions carry no question: skip them.
+- A question may start on one page and finish on the next: join the two.
+- **Never copy a marked answer as the truth.** A ticked option, a highlighted line or a handwritten
+  answer is only what one student chose, and answer keys in these compilations are often wrong. Work
+  out the correct answer yourself from sound pathology (Robbins and Cotran, Hoffbrand's Essential
+  Haematology, Tietz or Marshall's Clinical Chemistry, Abbas or Janeway for immunology, and WHO and
+  Kenyan guidelines where practice matters, such as transfusion and HIV). Where the paper's answer
+  disagrees with yours, go with what is correct and say so in `note`.
 - Reference ranges and units: use SI units as used in Kenyan laboratories, and put the reference range
   in the question when the student needs it to answer.
-- If a question fits no topic, choose the closest one and say so in `note`.
+- Some questions are carelessly written (two right options, no right option, a give-away hint left in
+  an option such as "Howell-Jolly bodies (seen after splenectomy)"). Fix small flaws and say what you changed
+  in `note`. If a question cannot be made fair, leave it out and list it in your report.
+- If a question depends on a picture, do NOT leave it out: follow the section "Picture questions"
+  below. A table or simple graph that can be put fully into words may be written into the question.
 
-## 2. Picture questions (spotters)
+## What to produce
+Write ONE JSON file per batch containing a JSON array. (Batches with picture questions are handed back
+as a zip: see "Picture questions".) One object per question:
+
+```json
+{
+  "source": "Haem CAT 2024 p.007 Q5",
+  "type": "mcq",
+  "text": "Which red cell index is characteristically reduced in iron deficiency anaemia?",
+  "options": ["Mean cell volume", "Red cell distribution width", "Reticulocyte count", "Platelet count", "Total iron-binding capacity"],
+  "answer": "Mean cell volume",
+  "alt_answers": [],
+  "marks": 1,
+  "key_points": [],
+  "explanation": "Iron deficiency limits haemoglobin synthesis, so red cells are small and pale: the mean cell volume and mean cell haemoglobin fall. The red cell distribution width and total iron-binding capacity rise instead, and platelets are often raised.",
+  "topic_id": "path-microcytic-anaemia",
+  "confidence": "high",
+  "note": ""
+}
+```
+
+### The three types
+1. `"mcq"`: multiple choice. EXACTLY 5 distinct options, and `answer` must be copied character for
+   character from one of them. If the paper gives only 4 options, add one plausible wrong fifth option
+   and say "added a fifth option" in `note`. If it gives more than 5, drop the weakest wrong ones.
+   "All of the above / None of the above" options may stay if they are in the paper. Strip the a./b./A)
+   labels from the options. `alt_answers: []`, `key_points: []`, `marks: 1`.
+   - "Which is NOT / EXCEPT" questions are fine: keep the wording.
+   - A block of True/False statements: make each statement its own question of type `"saq"` with text
+     "True or false: <statement>", `answer` "True" or "False", `alt_answers` ["T"] or ["F"], marks 1.
+     Only include statements you are certain about.
+2. `"saq"`: a typed answer that is ONE thing: a diagnosis, a cell, a test, an enzyme, a marker, an organism, a
+   number, one mechanism phrase of a few words. `answer` is that thing (1 to 4 words where possible);
+   `alt_answers` lists every other wording a fair marker would accept (other names and eponyms,
+   abbreviations, British/American spellings, singular/plural), up to 8. `options: []`,
+   `key_points: []`, `marks: 1`. These questions are asked while an alarm rings, so the answer must be
+   short and unambiguous. If more than one different fact would be a correct answer, it is not an
+   `saq`: make it `long` (or reword the question so only one answer fits and note that you reworded).
+3. `"long"`: anything that needs several items or an explanation ("List 4...", "Give 3...",
+   "Classify...", "Explain the mechanism...", "Outline...", "Describe..."). Never asked in an alarm.
+   - `marks`: the marks the paper gives that part; if none is stated, the number of items asked for;
+     otherwise a sensible 2 to 5.
+   - `answer`: the model answer as the student would write it, compact: items separated by "; " or
+     short numbered lines. No waffle. It may list more acceptable items than are needed
+     ("any 4 of: ...").
+   - `key_points`: what earns the marks. A list of points; each point is a list of short wordings
+     (1 to 4 words each, lower case) that would show the student has that point, e.g.
+     `[["microcytic","low mcv","small red cells"],["hypochromic","low mch","pale red cells"],["low ferritin","reduced ferritin"],["raised tibc","high tibc","increased transferrin"]]`.
+     Give at least as many points as `marks` (more when any-N-of-many is acceptable). Each wording
+     must be something a student would actually type; include common synonyms and abbreviations.
+   - `options: []`, `alt_answers: []`.
+
+### Splitting
+- A question with parts a), b), c)... or i), ii), iii) becomes SEPARATE questions, one per part. Each
+  must stand alone: fold any shared stem or scenario into each part's `text` ("A 45-year-old man with
+  pallor and koilonychia... Which test best confirms the cause?"). Do not write "a)" in the text.
+- Put the marks in `marks`, not in the text: remove "(3 marks)" from `text`.
+- A 20-mark essay with no parts: break it into 2 to 4 sensible `long` questions if it naturally has
+  parts (causes, pathogenesis, morphology, laboratory findings, complications...); otherwise one `long` question, marks 5.
+
+### Text
+- Fix OCR errors, spelling and obvious typos; expand unclear abbreviations where it helps (Ix →
+  investigations, Dx → diagnosis, DDx → differential diagnosis); keep standard ones (MCV, ESR, HIV).
+  Keep the examiner's meaning. Use British spellings as the papers do (anaemia, haemolysis, oedema).
+- A question that depends on a picture is a picture question: see "Picture questions" below.
+- If a question is unreadable even from the picture, skip it and mention the page in your report.
+
+### `explanation` (every question)
+Two to four sentences, about 40 to 80 words: why the answer is right, and for an mcq why the most
+tempting wrong option is wrong. Teach, do not restate the question. No "The correct answer is...".
+
+### `topic_id`
+Pick the single best topic from the TOPIC LIST at the end of this document (format `topic_id | topic name`,
+grouped under `## Sub unit` and `### Section`). Use the most specific lecture topic that covers the question. If truly nothing fits, use the closest and say so in `note`.
+
+### `confidence`
+- `"high"`: you are sure the answer is correct and the question is clear and fair.
+- `"low"`: any doubt at all: the science is contested or guideline-dependent, the question is
+  ambiguous, the scan was hard to read, you reconstructed missing words, or two options could be
+  defended. Say why in `note`. Low-confidence questions are held back for a human to check, so be
+  honest: a wrong answer in a medical revision app is worse than a missing question.
+
+### `source`
+"<short name of the PDF> p.<page> Q<number>" so a human can find the question again.
+
+### Duplicates
+The same question often appears more than once. Within your range, keep one copy (the clearest).
+
+### Also leave out
+- Anything unreadable even from the page image (list the page in your report).
+- Long-case essays with nothing a marker could check.
+
+## Picture questions (spotters)
 
 A picture question is one the student cannot answer without seeing an image: a blood film, a
 histology slide, a gross specimen, an X-ray, an ECG, an electrophoresis strip, a graph.
@@ -93,22 +207,65 @@ picture showing a patient's face or name must be left out.
   inclusion arrowed in this blast cell", not "Name the red rod-shaped Auer rods".
 - Prefer one-word or one-line answers (`saq`) or five-option `mcq`, so the question can be used in an
   alarm. For `saq`, list every reasonable way of writing the answer in `alt_answers`.
-- "Describe this slide" or "list four features shown" is a `long` question with `key_points`, as in
-  the main brief. It will appear in practice only.
+- "Describe this slide" or "list four features shown" is a `long` question with `key_points`, as
+  described above. It will appear in practice only.
 - A classic spotter often asks three things about one picture (identify, give the cause, name one
   complication). Split it into separate questions that share the picture, each able to stand alone.
 - Set `confidence` to `low` whenever you are not sure you have read the picture correctly, and say
   what you saw in `note`. A human will look at every low-confidence picture question before it goes
   live.
 
-### Extra checks before handing over
+### Extra checks for picture questions
 
-Add these to the self-check in the main brief:
+As well as the self-check further down:
 
 - every `image` value names a file that exists in `pictures/`, and every file in `pictures/` is used;
 - no picture contains question text, options, a marked answer, a watermark or a patient's identity;
 - no file is larger than about 500 KB (re-save at lower quality if it is);
 - in your report, give the number of picture questions, the number left out and why.
+
+## Checking your own work before you hand it over
+
+Each file must be a JSON array that passes this check. Run it if you can run code; otherwise go through
+the rules by hand.
+
+```python
+import json, sys
+TOPICS = set()  # fill from the PATHOLOGY TOPIC LIST below: every text before " | "
+data = json.load(open(sys.argv[1]))
+for i, q in enumerate(data):
+    where = f"entry {i} ({q.get('source', '?')})"
+    assert q["type"] in ("mcq", "saq", "long"), where
+    assert q["text"].strip() and q["answer"].strip(), where
+    assert q["topic_id"] in TOPICS, where + " unknown topic " + q["topic_id"]
+    assert len(q["explanation"].split()) >= 25, where + " explanation too short"
+    assert q["confidence"] in ("high", "low"), where
+    if q["type"] == "mcq":
+        o = q["options"]
+        assert len(o) == 5 and len({x.strip().lower() for x in o}) == 5, where + " needs 5 different options"
+        assert q["answer"] in o, where + " answer is not one of the options, letter for letter"
+    if q["type"] == "saq":
+        assert len(q["answer"]) <= 60 and not q["options"], where
+    if q["type"] == "long":
+        assert q["key_points"] and q["marks"] >= 1, where
+    if q["confidence"] == "low":
+        assert q.get("note"), where + " low confidence needs a note saying why"
+print(len(data), "questions pass")
+```
+
+## What to hand back
+
+1. **The JSON files**, named after the PDF and its pages, for example `haem_cat_2024_p001_040.json`.
+   Plain JSON only: no comments, no trailing commas, straight double quotes.
+2. **A short report per file**: pages covered; how many questions of each type; how many are low
+   confidence; which questions you left out and why (duplicate, unfair, unreadable); and any question
+   that fitted no topic well.
+3. **Topics that seem to be missing.** If several questions belong to a lecture topic that is not in
+   the list, do not invent an id: put them under the closest topic, say so in `note`, and name the
+   missing topic in your report.
+
+Repeats of questions already in the app are fine to include: the main session removes them on import
+(the Pathology bank is almost empty so far).
 
 ---
 
