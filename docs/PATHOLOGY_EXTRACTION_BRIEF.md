@@ -338,6 +338,7 @@ path-chronic-kidney-disease-metabolic-bone-disease-rod | Chronic Kidney Disease,
 path-nephrolithiasis | Nephrolithiasis
 path-biochemical-monitoring-in-renal-replacement-therapy | Biochemical monitoring in Renal replacement therapy
 path-urine-biochemistry-urinalysis | Urine Biochemistry / Urinalysis
+path-acid-base-fluids-and-electrolytes | Acid-base, fluids and electrolytes
 
 ### Endocrine and metabolic
 path-endocrinology-adrenal-glands | Endocrinology: Adrenal glands
@@ -350,6 +351,14 @@ path-lipids-lipoproteins-metabolic-syndrome | Lipids, Lipoproteins, Metabolic Sy
 path-bone-biochemistry | Bone Biochemistry
 
 ## Anatomic Pathology
+
+### General Pathology
+path-general-cell-injury-and-cell-death | Cell injury, adaptation and cell death
+path-general-inflammation | Inflammation (acute, chronic, granulomatous)
+path-general-tissue-repair | Tissue repair and healing
+path-general-haemodynamic-disorders | Haemodynamic disorders (oedema, thrombosis, embolism, infarction, shock)
+path-general-neoplasia | Neoplasia: general principles
+path-general-forensic-pathology | Forensic pathology
 
 ### Cardiovascular system
 path-introduction-to-systemic-pathology | Introduction to systemic pathology

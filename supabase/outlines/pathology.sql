@@ -1,7 +1,9 @@
 -- The Pathology outline: one unit with four sub units (Haematology and Blood
 -- Transfusion, Clinical Chemistry, Anatomic Pathology, Immunology), from the
 -- University of Nairobi MBChB III 2026/2027 unit lecture topics. Topics are
--- empty until questions are added. Safe to run again.
+-- empty until questions are added. General Pathology and Acid-base, fluids and
+-- electrolytes are not in the lecture list: added because past papers ask them.
+-- Safe to run again.
 
 update public.units set name = 'Pathology', description = 'Haematology and Blood Transfusion, Clinical Chemistry, Anatomic Pathology and Immunology (MBChB III).', deleted_at = null where id = 'pathology';
 
@@ -110,6 +112,8 @@ insert into public.topics (id, unit_id, section_id, name, sort_order) values ('p
   on conflict (id) do update set section_id = excluded.section_id, name = excluded.name, sort_order = excluded.sort_order, deleted_at = null;
 insert into public.topics (id, unit_id, section_id, name, sort_order) values ('path-urine-biochemistry-urinalysis', 'pathology', 'pathology-sec-clinical-che-kidney-and-urine', 'Urine Biochemistry / Urinalysis', 4)
   on conflict (id) do update set section_id = excluded.section_id, name = excluded.name, sort_order = excluded.sort_order, deleted_at = null;
+insert into public.topics (id, unit_id, section_id, name, sort_order) values ('path-acid-base-fluids-and-electrolytes', 'pathology', 'pathology-sec-clinical-che-kidney-and-urine', 'Acid-base, fluids and electrolytes', 5)
+  on conflict (id) do update set section_id = excluded.section_id, name = excluded.name, sort_order = excluded.sort_order, deleted_at = null;
 insert into public.sections (id, unit_id, parent_id, kind, name, sort_order) values ('pathology-sec-clinical-che-endocrine-and-metabolic', 'pathology', 'pathology-sub-clinical-chemistry', 'section', 'Endocrine and metabolic', 4)
   on conflict (id) do update set parent_id = excluded.parent_id, name = excluded.name, sort_order = excluded.sort_order, deleted_at = null;
 insert into public.topics (id, unit_id, section_id, name, sort_order) values ('path-endocrinology-adrenal-glands', 'pathology', 'pathology-sec-clinical-che-endocrine-and-metabolic', 'Endocrinology: Adrenal glands', 0)
@@ -131,7 +135,21 @@ insert into public.topics (id, unit_id, section_id, name, sort_order) values ('p
 
 insert into public.sections (id, unit_id, kind, name, sort_order) values ('pathology-sub-anatomical-pathology', 'pathology', 'subunit', 'Anatomic Pathology', 2)
   on conflict (id) do update set name = excluded.name, sort_order = excluded.sort_order, deleted_at = null;
-insert into public.sections (id, unit_id, parent_id, kind, name, sort_order) values ('pathology-sec-anatomical-p-cardiovascular-system', 'pathology', 'pathology-sub-anatomical-pathology', 'section', 'Cardiovascular system', 0)
+insert into public.sections (id, unit_id, parent_id, kind, name, sort_order) values ('pathology-sec-anatomical-p-general-pathology', 'pathology', 'pathology-sub-anatomical-pathology', 'section', 'General Pathology', 0)
+  on conflict (id) do update set parent_id = excluded.parent_id, name = excluded.name, sort_order = excluded.sort_order, deleted_at = null;
+insert into public.topics (id, unit_id, section_id, name, sort_order) values ('path-general-cell-injury-and-cell-death', 'pathology', 'pathology-sec-anatomical-p-general-pathology', 'Cell injury, adaptation and cell death', 0)
+  on conflict (id) do update set section_id = excluded.section_id, name = excluded.name, sort_order = excluded.sort_order, deleted_at = null;
+insert into public.topics (id, unit_id, section_id, name, sort_order) values ('path-general-inflammation', 'pathology', 'pathology-sec-anatomical-p-general-pathology', 'Inflammation (acute, chronic, granulomatous)', 1)
+  on conflict (id) do update set section_id = excluded.section_id, name = excluded.name, sort_order = excluded.sort_order, deleted_at = null;
+insert into public.topics (id, unit_id, section_id, name, sort_order) values ('path-general-tissue-repair', 'pathology', 'pathology-sec-anatomical-p-general-pathology', 'Tissue repair and healing', 2)
+  on conflict (id) do update set section_id = excluded.section_id, name = excluded.name, sort_order = excluded.sort_order, deleted_at = null;
+insert into public.topics (id, unit_id, section_id, name, sort_order) values ('path-general-haemodynamic-disorders', 'pathology', 'pathology-sec-anatomical-p-general-pathology', 'Haemodynamic disorders (oedema, thrombosis, embolism, infarction, shock)', 3)
+  on conflict (id) do update set section_id = excluded.section_id, name = excluded.name, sort_order = excluded.sort_order, deleted_at = null;
+insert into public.topics (id, unit_id, section_id, name, sort_order) values ('path-general-neoplasia', 'pathology', 'pathology-sec-anatomical-p-general-pathology', 'Neoplasia: general principles', 4)
+  on conflict (id) do update set section_id = excluded.section_id, name = excluded.name, sort_order = excluded.sort_order, deleted_at = null;
+insert into public.topics (id, unit_id, section_id, name, sort_order) values ('path-general-forensic-pathology', 'pathology', 'pathology-sec-anatomical-p-general-pathology', 'Forensic pathology', 5)
+  on conflict (id) do update set section_id = excluded.section_id, name = excluded.name, sort_order = excluded.sort_order, deleted_at = null;
+insert into public.sections (id, unit_id, parent_id, kind, name, sort_order) values ('pathology-sec-anatomical-p-cardiovascular-system', 'pathology', 'pathology-sub-anatomical-pathology', 'section', 'Cardiovascular system', 1)
   on conflict (id) do update set parent_id = excluded.parent_id, name = excluded.name, sort_order = excluded.sort_order, deleted_at = null;
 insert into public.topics (id, unit_id, section_id, name, sort_order) values ('path-introduction-to-systemic-pathology', 'pathology', 'pathology-sec-anatomical-p-cardiovascular-system', 'Introduction to systemic pathology', 0)
   on conflict (id) do update set section_id = excluded.section_id, name = excluded.name, sort_order = excluded.sort_order, deleted_at = null;
@@ -145,7 +163,7 @@ insert into public.topics (id, unit_id, section_id, name, sort_order) values ('p
   on conflict (id) do update set section_id = excluded.section_id, name = excluded.name, sort_order = excluded.sort_order, deleted_at = null;
 insert into public.topics (id, unit_id, section_id, name, sort_order) values ('path-cardiomyopathies', 'pathology', 'pathology-sec-anatomical-p-cardiovascular-system', 'Cardiomyopathies', 5)
   on conflict (id) do update set section_id = excluded.section_id, name = excluded.name, sort_order = excluded.sort_order, deleted_at = null;
-insert into public.sections (id, unit_id, parent_id, kind, name, sort_order) values ('pathology-sec-anatomical-p-gastrointestinal-tract-liver-and-panc', 'pathology', 'pathology-sub-anatomical-pathology', 'section', 'Gastrointestinal tract, liver and pancreas', 1)
+insert into public.sections (id, unit_id, parent_id, kind, name, sort_order) values ('pathology-sec-anatomical-p-gastrointestinal-tract-liver-and-panc', 'pathology', 'pathology-sub-anatomical-pathology', 'section', 'Gastrointestinal tract, liver and pancreas', 2)
   on conflict (id) do update set parent_id = excluded.parent_id, name = excluded.name, sort_order = excluded.sort_order, deleted_at = null;
 insert into public.topics (id, unit_id, section_id, name, sort_order) values ('path-diseases-of-the-oesophagus', 'pathology', 'pathology-sec-anatomical-p-gastrointestinal-tract-liver-and-panc', 'Diseases of the Oesophagus', 0)
   on conflict (id) do update set section_id = excluded.section_id, name = excluded.name, sort_order = excluded.sort_order, deleted_at = null;
@@ -169,7 +187,7 @@ insert into public.topics (id, unit_id, section_id, name, sort_order) values ('p
   on conflict (id) do update set section_id = excluded.section_id, name = excluded.name, sort_order = excluded.sort_order, deleted_at = null;
 insert into public.topics (id, unit_id, section_id, name, sort_order) values ('path-liver-pathology-ii-alcoholic-liver-disease-fibrosis-cirrhosis-neop', 'pathology', 'pathology-sec-anatomical-p-gastrointestinal-tract-liver-and-panc', 'Liver Pathology II (Alcoholic Liver Disease, Fibrosis, Cirrhosis, Neoplasia)', 10)
   on conflict (id) do update set section_id = excluded.section_id, name = excluded.name, sort_order = excluded.sort_order, deleted_at = null;
-insert into public.sections (id, unit_id, parent_id, kind, name, sort_order) values ('pathology-sec-anatomical-p-respiratory-system', 'pathology', 'pathology-sub-anatomical-pathology', 'section', 'Respiratory system', 2)
+insert into public.sections (id, unit_id, parent_id, kind, name, sort_order) values ('pathology-sec-anatomical-p-respiratory-system', 'pathology', 'pathology-sub-anatomical-pathology', 'section', 'Respiratory system', 3)
   on conflict (id) do update set parent_id = excluded.parent_id, name = excluded.name, sort_order = excluded.sort_order, deleted_at = null;
 insert into public.topics (id, unit_id, section_id, name, sort_order) values ('path-pulmonary-tb-pneumonias', 'pathology', 'pathology-sec-anatomical-p-respiratory-system', 'Pulmonary TB / Pneumonias', 0)
   on conflict (id) do update set section_id = excluded.section_id, name = excluded.name, sort_order = excluded.sort_order, deleted_at = null;
@@ -179,7 +197,7 @@ insert into public.topics (id, unit_id, section_id, name, sort_order) values ('p
   on conflict (id) do update set section_id = excluded.section_id, name = excluded.name, sort_order = excluded.sort_order, deleted_at = null;
 insert into public.topics (id, unit_id, section_id, name, sort_order) values ('path-tumours-of-the-lung-and-pleura', 'pathology', 'pathology-sec-anatomical-p-respiratory-system', 'Tumours of the lung and pleura', 3)
   on conflict (id) do update set section_id = excluded.section_id, name = excluded.name, sort_order = excluded.sort_order, deleted_at = null;
-insert into public.sections (id, unit_id, parent_id, kind, name, sort_order) values ('pathology-sec-anatomical-p-breast-and-genital-tract', 'pathology', 'pathology-sub-anatomical-pathology', 'section', 'Breast and genital tract', 3)
+insert into public.sections (id, unit_id, parent_id, kind, name, sort_order) values ('pathology-sec-anatomical-p-breast-and-genital-tract', 'pathology', 'pathology-sub-anatomical-pathology', 'section', 'Breast and genital tract', 4)
   on conflict (id) do update set parent_id = excluded.parent_id, name = excluded.name, sort_order = excluded.sort_order, deleted_at = null;
 insert into public.topics (id, unit_id, section_id, name, sort_order) values ('path-pathology-of-the-breast', 'pathology', 'pathology-sec-anatomical-p-breast-and-genital-tract', 'Pathology of the Breast', 0)
   on conflict (id) do update set section_id = excluded.section_id, name = excluded.name, sort_order = excluded.sort_order, deleted_at = null;
@@ -193,7 +211,7 @@ insert into public.topics (id, unit_id, section_id, name, sort_order) values ('p
   on conflict (id) do update set section_id = excluded.section_id, name = excluded.name, sort_order = excluded.sort_order, deleted_at = null;
 insert into public.topics (id, unit_id, section_id, name, sort_order) values ('path-diseases-of-male-genital-tract-testis-prostate-and-others', 'pathology', 'pathology-sec-anatomical-p-breast-and-genital-tract', 'Diseases of Male Genital Tract (Testis, Prostate and Others)', 5)
   on conflict (id) do update set section_id = excluded.section_id, name = excluded.name, sort_order = excluded.sort_order, deleted_at = null;
-insert into public.sections (id, unit_id, parent_id, kind, name, sort_order) values ('pathology-sec-anatomical-p-kidney-and-urinary-tract', 'pathology', 'pathology-sub-anatomical-pathology', 'section', 'Kidney and urinary tract', 4)
+insert into public.sections (id, unit_id, parent_id, kind, name, sort_order) values ('pathology-sec-anatomical-p-kidney-and-urinary-tract', 'pathology', 'pathology-sub-anatomical-pathology', 'section', 'Kidney and urinary tract', 5)
   on conflict (id) do update set parent_id = excluded.parent_id, name = excluded.name, sort_order = excluded.sort_order, deleted_at = null;
 insert into public.topics (id, unit_id, section_id, name, sort_order) values ('path-congenital-urinary-tract-abnormalities', 'pathology', 'pathology-sec-anatomical-p-kidney-and-urinary-tract', 'Congenital Urinary Tract Abnormalities', 0)
   on conflict (id) do update set section_id = excluded.section_id, name = excluded.name, sort_order = excluded.sort_order, deleted_at = null;
@@ -203,7 +221,7 @@ insert into public.topics (id, unit_id, section_id, name, sort_order) values ('p
   on conflict (id) do update set section_id = excluded.section_id, name = excluded.name, sort_order = excluded.sort_order, deleted_at = null;
 insert into public.topics (id, unit_id, section_id, name, sort_order) values ('path-glomerulonephritides-ii', 'pathology', 'pathology-sec-anatomical-p-kidney-and-urinary-tract', 'Glomerulonephritides II', 3)
   on conflict (id) do update set section_id = excluded.section_id, name = excluded.name, sort_order = excluded.sort_order, deleted_at = null;
-insert into public.sections (id, unit_id, parent_id, kind, name, sort_order) values ('pathology-sec-anatomical-p-nervous-system', 'pathology', 'pathology-sub-anatomical-pathology', 'section', 'Nervous system', 5)
+insert into public.sections (id, unit_id, parent_id, kind, name, sort_order) values ('pathology-sec-anatomical-p-nervous-system', 'pathology', 'pathology-sub-anatomical-pathology', 'section', 'Nervous system', 6)
   on conflict (id) do update set parent_id = excluded.parent_id, name = excluded.name, sort_order = excluded.sort_order, deleted_at = null;
 insert into public.topics (id, unit_id, section_id, name, sort_order) values ('path-congenital-anomalies-of-cns', 'pathology', 'pathology-sec-anatomical-p-nervous-system', 'Congenital anomalies of CNS', 0)
   on conflict (id) do update set section_id = excluded.section_id, name = excluded.name, sort_order = excluded.sort_order, deleted_at = null;
@@ -217,7 +235,7 @@ insert into public.topics (id, unit_id, section_id, name, sort_order) values ('p
   on conflict (id) do update set section_id = excluded.section_id, name = excluded.name, sort_order = excluded.sort_order, deleted_at = null;
 insert into public.topics (id, unit_id, section_id, name, sort_order) values ('path-neurodegenerative-diseases', 'pathology', 'pathology-sec-anatomical-p-nervous-system', 'Neurodegenerative diseases', 5)
   on conflict (id) do update set section_id = excluded.section_id, name = excluded.name, sort_order = excluded.sort_order, deleted_at = null;
-insert into public.sections (id, unit_id, parent_id, kind, name, sort_order) values ('pathology-sec-anatomical-p-skin-bone-and-joints', 'pathology', 'pathology-sub-anatomical-pathology', 'section', 'Skin, bone and joints', 6)
+insert into public.sections (id, unit_id, parent_id, kind, name, sort_order) values ('pathology-sec-anatomical-p-skin-bone-and-joints', 'pathology', 'pathology-sub-anatomical-pathology', 'section', 'Skin, bone and joints', 7)
   on conflict (id) do update set parent_id = excluded.parent_id, name = excluded.name, sort_order = excluded.sort_order, deleted_at = null;
 insert into public.topics (id, unit_id, section_id, name, sort_order) values ('path-inflammatory-lesions-precancerous-lesions-and-tumours-of-the-skin', 'pathology', 'pathology-sec-anatomical-p-skin-bone-and-joints', 'Inflammatory Lesions, Precancerous Lesions and Tumours of the Skin', 0)
   on conflict (id) do update set section_id = excluded.section_id, name = excluded.name, sort_order = excluded.sort_order, deleted_at = null;
@@ -225,7 +243,7 @@ insert into public.topics (id, unit_id, section_id, name, sort_order) values ('p
   on conflict (id) do update set section_id = excluded.section_id, name = excluded.name, sort_order = excluded.sort_order, deleted_at = null;
 insert into public.topics (id, unit_id, section_id, name, sort_order) values ('path-pathology-of-bone-and-cartilage-ii-tumours', 'pathology', 'pathology-sec-anatomical-p-skin-bone-and-joints', 'Pathology of Bone and Cartilage II (Tumours)', 2)
   on conflict (id) do update set section_id = excluded.section_id, name = excluded.name, sort_order = excluded.sort_order, deleted_at = null;
-insert into public.sections (id, unit_id, parent_id, kind, name, sort_order) values ('pathology-sec-anatomical-p-lymph-nodes-endocrine-and-hiv', 'pathology', 'pathology-sub-anatomical-pathology', 'section', 'Lymph nodes, endocrine and HIV', 7)
+insert into public.sections (id, unit_id, parent_id, kind, name, sort_order) values ('pathology-sec-anatomical-p-lymph-nodes-endocrine-and-hiv', 'pathology', 'pathology-sub-anatomical-pathology', 'section', 'Lymph nodes, endocrine and HIV', 8)
   on conflict (id) do update set parent_id = excluded.parent_id, name = excluded.name, sort_order = excluded.sort_order, deleted_at = null;
 insert into public.topics (id, unit_id, section_id, name, sort_order) values ('path-benign-lesions-of-lymph-nodes', 'pathology', 'pathology-sec-anatomical-p-lymph-nodes-endocrine-and-hiv', 'Benign lesions of lymph nodes', 0)
   on conflict (id) do update set section_id = excluded.section_id, name = excluded.name, sort_order = excluded.sort_order, deleted_at = null;
@@ -353,6 +371,7 @@ insert into public.topics (id, unit_id, section_id, name, sort_order) values ('p
 
 -- The picture (spotter) sections that were already there stay, after the lecture sections.
 update public.sections set name = 'Blood film spotters', sort_order = 90 where id = 'pathology-sec-blood-film';
+update public.sections set name = 'Histopathology spotters', sort_order = 90 where id = 'pathology-sec-histopathology';
 update public.sections set name = 'Histopathology spotters', sort_order = 90 where id = 'pathology-sec-histopathology';
 
 -- "Anatomic Pathology" used to be a unit of its own; it is now a sub unit here.
