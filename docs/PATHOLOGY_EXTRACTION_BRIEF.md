@@ -358,7 +358,9 @@ path-general-inflammation | Inflammation (acute, chronic, granulomatous)
 path-general-tissue-repair | Tissue repair and healing
 path-general-haemodynamic-disorders | Haemodynamic disorders (oedema, thrombosis, embolism, infarction, shock)
 path-general-neoplasia | Neoplasia: general principles
-path-general-forensic-pathology | Forensic pathology
+path-general-genetic-and-developmental-disorders | Genetic and developmental disorders
+path-general-environmental-and-nutritional-pathology | Environmental and nutritional pathology
+path-general-forensic-pathology | Forensic pathology and autopsy
 
 ### Cardiovascular system
 path-introduction-to-systemic-pathology | Introduction to systemic pathology

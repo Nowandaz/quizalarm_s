@@ -147,7 +147,11 @@ insert into public.topics (id, unit_id, section_id, name, sort_order) values ('p
   on conflict (id) do update set section_id = excluded.section_id, name = excluded.name, sort_order = excluded.sort_order, deleted_at = null;
 insert into public.topics (id, unit_id, section_id, name, sort_order) values ('path-general-neoplasia', 'pathology', 'pathology-sec-anatomical-p-general-pathology', 'Neoplasia: general principles', 4)
   on conflict (id) do update set section_id = excluded.section_id, name = excluded.name, sort_order = excluded.sort_order, deleted_at = null;
-insert into public.topics (id, unit_id, section_id, name, sort_order) values ('path-general-forensic-pathology', 'pathology', 'pathology-sec-anatomical-p-general-pathology', 'Forensic pathology', 5)
+insert into public.topics (id, unit_id, section_id, name, sort_order) values ('path-general-genetic-and-developmental-disorders', 'pathology', 'pathology-sec-anatomical-p-general-pathology', 'Genetic and developmental disorders', 5)
+  on conflict (id) do update set section_id = excluded.section_id, name = excluded.name, sort_order = excluded.sort_order, deleted_at = null;
+insert into public.topics (id, unit_id, section_id, name, sort_order) values ('path-general-environmental-and-nutritional-pathology', 'pathology', 'pathology-sec-anatomical-p-general-pathology', 'Environmental and nutritional pathology', 6)
+  on conflict (id) do update set section_id = excluded.section_id, name = excluded.name, sort_order = excluded.sort_order, deleted_at = null;
+insert into public.topics (id, unit_id, section_id, name, sort_order) values ('path-general-forensic-pathology', 'pathology', 'pathology-sec-anatomical-p-general-pathology', 'Forensic pathology and autopsy', 7)
   on conflict (id) do update set section_id = excluded.section_id, name = excluded.name, sort_order = excluded.sort_order, deleted_at = null;
 insert into public.sections (id, unit_id, parent_id, kind, name, sort_order) values ('pathology-sec-anatomical-p-cardiovascular-system', 'pathology', 'pathology-sub-anatomical-pathology', 'section', 'Cardiovascular system', 1)
   on conflict (id) do update set parent_id = excluded.parent_id, name = excluded.name, sort_order = excluded.sort_order, deleted_at = null;
