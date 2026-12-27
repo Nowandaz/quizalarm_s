@@ -9,9 +9,11 @@
     GET  /v1/arena/rooms/{id}                     room state + live question
     GET  /v1/arena/rooms/{id}/question            lightweight live question
     POST /v1/arena/rooms/{id}/start               host: start (needs 2+ players)
+    POST /v1/arena/rooms/{id}/update              host: edit setup while in lobby
     POST /v1/arena/rooms/{id}/answer              answer the live question
     POST /v1/arena/rooms/{id}/rematch             host: fresh game, same room/code
     GET  /v1/arena/rooms/{id}/review              full question + answer review
+                                                  (?attempt= for an archived attempt)
     POST /v1/arena/rooms/{id}/leave               leave / host ends the room
     GET  /v1/arena/squads                         my squads
     POST /v1/arena/squads                         make a squad
@@ -85,6 +87,10 @@ class RoomCreate(RoomSetup):
 
 class RoomRematch(RoomSetup):
     pass
+
+
+class RoomUpdate(RoomSetup):
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)] | None = None
 
 
 class UsernameRequest(BaseModel):
@@ -490,6 +496,20 @@ def build_router(caller) -> APIRouter:
         _hint(background_tasks, store, "room_started", _room_channel(str(room_id)))
         return result
 
+    @router.post("/rooms/{room_id}/update")
+    async def update_room(room_id: UUID, body: RoomUpdate, request: Request,
+                          background_tasks: BackgroundTasks, user: User = caller):
+        store = request.app.state.store
+        result = await _call(store, "arena_update_room",
+                             actor=user.id, room=str(room_id),
+                             topics=body.topics, units=body.units,
+                             question_count=body.question_count,
+                             seconds_per_question=body.seconds_per_question,
+                             reveal_mode=body.reveal_mode,
+                             new_name=body.name)
+        _hint(background_tasks, store, "room_updated", _room_channel(str(room_id)))
+        return result
+
     @router.post("/rooms/{room_id}/leave")
     async def leave_room(room_id: UUID, request: Request,
                          background_tasks: BackgroundTasks, user: User = caller):
@@ -544,9 +564,12 @@ def build_router(caller) -> APIRouter:
         return result
 
     @router.get("/rooms/{room_id}/review")
-    async def review_room(room_id: UUID, request: Request, user: User = caller):
+    async def review_room(room_id: UUID, request: Request,
+                          attempt: UUID | None = Query(default=None),
+                          user: User = caller):
         return await _call(request.app.state.store, "arena_room_review",
-                           actor=user.id, room=str(room_id))
+                           actor=user.id, room=str(room_id),
+                           attempt=str(attempt) if attempt else None)
 
     # ------------------------------------------------------------- history
     @router.get("/history")

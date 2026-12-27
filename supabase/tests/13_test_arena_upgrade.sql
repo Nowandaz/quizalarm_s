@@ -158,8 +158,35 @@ select public.arena_join_room(
   'e0000000-0000-0000-0000-0000000000a2', :'rcode') as joined \gset
 select public.arena_start_room(
   'e0000000-0000-0000-0000-0000000000a1', :'rid'::uuid) as started \gset
+select pg_temp.expect(
+  (:'started'::jsonb->'room'->>'status') = 'playing'
+  and (:'started'::jsonb->'room'->>'current_index')::int = 0
+  and (:'started'::jsonb->'room'->>'starts_at') is not null
+  and (:'started'::jsonb->'question') = 'null'::jsonb,
+  'starting a room first shows a get-ready countdown with no question');
+select pg_temp.refused(
+  format($q$select public.arena_room_answer_key(%L::uuid, %L::uuid, null)$q$,
+    'e0000000-0000-0000-0000-0000000000a1', :'rid'),
+  'unavailable', 'no answer key is handed out during the get-ready countdown');
+
+-- Simulate the five-second countdown passing.
+reset role;
+select set_config('request.jwt.claim.sub', '', false);
+update public.arena_rooms set starts_at = now() - interval '1 second'
+  where id = :'rid'::uuid;
+set role service_role;
+select public.arena_get_room(
+  'e0000000-0000-0000-0000-0000000000a1', :'rid'::uuid) as live1 \gset
+select pg_temp.expect(
+  (:'live1'::jsonb->'room'->>'current_index')::int = 1
+  and (:'live1'::jsonb->'question'->>'id') is not null,
+  'the first question loads only after the countdown ends');
+
 select public.arena_room_answer_key(
   'e0000000-0000-0000-0000-0000000000a1', :'rid'::uuid, null) as k1 \gset
+select pg_temp.expect(
+  (:'k1'::jsonb->>'question_id') = (:'live1'::jsonb->'question'->>'id'),
+  'the host receives the first live question key');
 select public.arena_answer_room_question(
   'e0000000-0000-0000-0000-0000000000a1', :'rid'::uuid,
   :'k1'::jsonb->>'question_id', :'k1'::jsonb->>'answer', true,
@@ -179,30 +206,55 @@ select public.arena_answer_room_question(
   :'k2'::jsonb->>'question_id', 'wrong', false,
   'f0000000-0000-0000-0000-000000000002') as a2q1 \gset
 select pg_temp.expect(
-  (select status = 'playing' and current_index = 2
-     from public.arena_rooms where id = :'rid'::uuid)
-  and (:'k2'::jsonb->>'question_id') is not null,
-  'when every active player has answered, the next question starts at once');
+  (select status = 'playing' and current_index = 1
+     from public.arena_rooms where id = :'rid'::uuid),
+  'when every active player has answered, the reveal is held for five seconds');
 
+-- Simulate five seconds passing since the latest answer.
+reset role;
+select set_config('request.jwt.claim.sub', '', false);
+update public.arena_room_answers
+  set answered_at = now() - interval '6 seconds'
+  where room_id = :'rid'::uuid;
+set role service_role;
 select public.arena_room_answer_key(
   'e0000000-0000-0000-0000-0000000000a1', :'rid'::uuid, null) as k3 \gset
 select pg_temp.expect(
-  (:'k3'::jsonb->>'question_id') <> (:'k1'::jsonb->>'question_id'),
-  'the next live question is the next item in the room');
+  (select status = 'playing' and current_index = 2
+     from public.arena_rooms where id = :'rid'::uuid)
+  and (:'k3'::jsonb->>'question_id') is not null
+  and (:'k3'::jsonb->>'question_id') <> (:'k1'::jsonb->>'question_id'),
+  'after the five-second reveal hold the next question becomes live');
 select public.arena_answer_room_question(
   'e0000000-0000-0000-0000-0000000000a1', :'rid'::uuid,
   :'k3'::jsonb->>'question_id', :'k3'::jsonb->>'answer', true,
   'f0000000-0000-0000-0000-000000000003') as a1q2 \gset
 select public.arena_room_answer_key(
   'e0000000-0000-0000-0000-0000000000a2', :'rid'::uuid, null) as k4 \gset
+select pg_temp.expect(
+  (:'k4'::jsonb->>'question_id') = (:'k3'::jsonb->>'question_id'),
+  'both players see the same second question');
 select public.arena_answer_room_question(
   'e0000000-0000-0000-0000-0000000000a2', :'rid'::uuid,
   :'k4'::jsonb->>'question_id', :'k4'::jsonb->>'answer', true,
   'f0000000-0000-0000-0000-000000000004') as a2q2 \gset
 select pg_temp.expect(
-  (select status = 'finished' and finished_at is not null
+  (select status = 'playing' and current_index = 2
      from public.arena_rooms where id = :'rid'::uuid),
-  'answering the final question finishes the room immediately');
+  'answering the final question holds the result for five seconds');
+reset role;
+select set_config('request.jwt.claim.sub', '', false);
+update public.arena_room_answers
+  set answered_at = now() - interval '6 seconds'
+  where room_id = :'rid'::uuid;
+set role service_role;
+select public.arena_get_room(
+  'e0000000-0000-0000-0000-0000000000a1', :'rid'::uuid) as finished_room \gset
+select pg_temp.expect(
+  (:'finished_room'::jsonb->'room'->>'status') = 'finished'
+  and (select status = 'finished' and finished_at is not null
+         from public.arena_rooms where id = :'rid'::uuid),
+  'once the reveal hold ends the finished room is posted');
 
 -- Review and history after a live room.
 select public.arena_room_review(
@@ -243,6 +295,10 @@ select pg_temp.expect(
   and (:'rematch'::jsonb->'room'->>'question_count')::int = 1
   and (:'rematch'::jsonb->'room'->>'seconds_per_question')::int = 15
   and (:'rematch'::jsonb->'room'->>'reveal_mode') = 'end'
+  and (:'rematch'::jsonb->'room'->>'attempt')::int = 2
+  and (:'rematch'::jsonb->'room'->>'current_index')::int = 0
+  and (:'rematch'::jsonb->'room'->>'starts_at') is not null
+  and (:'rematch'::jsonb->'question') = 'null'::jsonb
   and (select count(*) = 2 from public.arena_room_players
        where room_id = :'rid'::uuid)
   and (select count(*) = 2 from public.arena_room_players
@@ -250,8 +306,167 @@ select pg_temp.expect(
   and not exists (select 1 from public.arena_room_answers
                   where room_id = :'rid'::uuid)
   and (select count(*) = 1 from public.arena_room_questions
-       where room_id = :'rid'::uuid),
-  'a rematch stays in the same room/code with fresh setup and reset scores');
+       where room_id = :'rid'::uuid)
+  and (select count(*) = 1 from public.arena_room_attempts
+       where room_id = :'rid'::uuid and attempt = 1 and code = :'rcode')
+  and (select count(*) = 2 from public.arena_room_attempt_players ap
+       join public.arena_room_attempts a on a.id = ap.attempt_id
+       where a.room_id = :'rid'::uuid and ap.score > 0)
+  and (select count(*) = 2 from public.arena_room_attempt_questions aq
+       join public.arena_room_attempts a on a.id = aq.attempt_id
+       where a.room_id = :'rid'::uuid)
+  and (select count(*) = 4 from public.arena_room_attempt_answers aa
+       join public.arena_room_attempts a on a.id = aa.attempt_id
+       where a.room_id = :'rid'::uuid),
+  'a rematch stays in the same room/code, archives the attempt, resets players and starts a countdown');
+
+select id as old_attempt from public.arena_room_attempts
+  where room_id = :'rid'::uuid and attempt = 1 \gset
+select public.arena_history(
+  'e0000000-0000-0000-0000-0000000000a1') as hist2 \gset
+select pg_temp.expect(
+  exists (select 1 from jsonb_array_elements(:'hist2'::jsonb->'rooms') r
+          where r->>'room_id' = :'rid' and (r->>'attempt')::int = 1
+            and r->>'id' = :'old_attempt' and r->>'attempt_id' = :'old_attempt'
+            and (r->>'can_review')::boolean and (r->>'your_score')::int > 0)
+  and exists (select 1 from jsonb_array_elements(:'hist2'::jsonb->'rooms') r
+          where r->>'room_id' = :'rid' and (r->>'attempt')::int = 2
+            and r->>'id' = :'rid' and r->>'attempt_id' is null
+            and not (r->>'can_review')::boolean),
+  'history lists the archived attempt and the live rematch separately');
+
+select public.arena_room_review(
+  'e0000000-0000-0000-0000-0000000000a1', :'rid'::uuid,
+  :'old_attempt'::uuid) as old_review \gset
+select pg_temp.expect(
+  jsonb_array_length(:'old_review'::jsonb->'questions') = 2
+  and (:'old_review'::jsonb->'room'->>'id') = :'rid'
+  and (:'old_review'::jsonb->'room'->>'attempt_id') = :'old_attempt'
+  and (:'old_review'::jsonb->'room'->>'attempt')::int = 1
+  and (:'old_review'::jsonb->'questions'->0->'your_answer'->>'correct')::boolean is true
+  and (:'old_review'::jsonb->'questions'->1->'your_answer'->>'correct')::boolean is true,
+  'the archived attempt stays reviewable with its answers');
+select public.arena_room_review(
+  'e0000000-0000-0000-0000-0000000000a1', :'old_attempt'::uuid) as old_by_id \gset
+select pg_temp.expect(
+  jsonb_array_length(:'old_by_id'::jsonb->'questions') = 2
+  and (:'old_by_id'::jsonb->'room'->>'id') = :'rid'
+  and (:'old_by_id'::jsonb->'room'->>'attempt_id') = :'old_attempt',
+  'passing the archived attempt id as the room also reviews it');
+select pg_temp.refused(
+  format($q$select public.arena_room_review(%L::uuid, %L::uuid, %L::uuid)$q$,
+    'e0000000-0000-0000-0000-0000000000a4', :'rid', :'old_attempt'),
+  'not in this room', 'a non-member cannot review the archived attempt');
+select pg_temp.refused(
+  format($q$select public.arena_room_review(%L::uuid, %L::uuid)$q$,
+    'e0000000-0000-0000-0000-0000000000a1', :'rid'),
+  'Finish the game', 'an unplayed rematch is not reviewable yet');
+
+-- Finishing the rematch and rematching again archives the second attempt.
+reset role;
+select set_config('request.jwt.claim.sub', '', false);
+update public.arena_rooms
+  set status = 'finished', current_index = 1, finished_at = now()
+  where id = :'rid'::uuid;
+set role service_role;
+select public.arena_rematch_room(
+  'e0000000-0000-0000-0000-0000000000a1', :'rid'::uuid,
+  array['up-guest'], null, 2, 20, 'each') as rematch2 \gset
+select pg_temp.expect(
+  (:'rematch2'::jsonb->'room'->>'id') = :'rid'
+  and (:'rematch2'::jsonb->'room'->>'attempt')::int = 3
+  and (:'rematch2'::jsonb->'question') = 'null'::jsonb
+  and (select count(*) = 2 from public.arena_room_attempts
+       where room_id = :'rid'::uuid)
+  and exists (select 1 from public.arena_room_attempts
+              where room_id = :'rid'::uuid and attempt = 2
+                and question_count = 1),
+  'a second rematch archives attempt two and moves the room to attempt three');
+select id as a2_archive from public.arena_room_attempts
+  where room_id = :'rid'::uuid and attempt = 2 \gset
+select public.arena_history(
+  'e0000000-0000-0000-0000-0000000000a1') as hist3 \gset
+select pg_temp.expect(
+  (select count(*) = 3 from jsonb_array_elements(:'hist3'::jsonb->'rooms') r
+   where r->>'room_id' = :'rid' and r->>'kind' = 'room')
+  and (select count(*) = 2 from jsonb_array_elements(:'hist3'::jsonb->'rooms') r
+   where r->>'room_id' = :'rid' and (r->>'attempt')::int in (1, 2)
+     and r->>'id' <> :'rid' and (r->>'can_review')::boolean),
+  'history keeps every archived attempt beside the live room');
+select public.arena_room_review(
+  'e0000000-0000-0000-0000-0000000000a1', :'rid'::uuid,
+  :'a2_archive'::uuid) as archived_review \gset
+select pg_temp.expect(
+  jsonb_array_length(:'archived_review'::jsonb->'questions') = 1
+  and (:'archived_review'::jsonb->'room'->>'attempt')::int = 2
+  and (:'archived_review'::jsonb->'room'->>'attempt_id') = :'a2_archive',
+  'the second archived attempt has its own review');
+select pg_temp.refused(
+  format($q$select public.arena_room_review(%L::uuid, %L::uuid)$q$,
+    'e0000000-0000-0000-0000-0000000000a1', :'rid'),
+  'Finish the game', 'the live rematch is not reviewable while it is still playing');
+
+-- ------------------------------------------------ lobby room edit
+select public.arena_create_room(
+  'e0000000-0000-0000-0000-0000000000a1', array['up-guest'], null,
+  1, 30, 'each', 'Before Edit') as edit_room \gset
+select (:'edit_room'::jsonb->'room'->>'id') as edit_id,
+       (:'edit_room'::jsonb->'room'->>'code') as edit_code \gset
+select public.arena_join_room(
+  'e0000000-0000-0000-0000-0000000000a2', :'edit_code') as edit_joined \gset
+select pg_temp.refused(
+  format($q$select public.arena_update_room(%L::uuid, %L::uuid,
+      array['up-guest'], null, 2, 20, 'end', 'Nope')$q$,
+    'e0000000-0000-0000-0000-0000000000a2', :'edit_id'),
+  'Only the host', 'only the host can edit lobby settings');
+select pg_temp.refused(
+  format($q$select public.arena_update_room(%L::uuid, %L::uuid,
+      array['up-guest'], null, 1, 1, 'each', 'Nope')$q$,
+    'e0000000-0000-0000-0000-0000000000a1', :'edit_id'),
+  'seconds per question', 'lobby edits follow the server timing range');
+select pg_temp.refused(
+  format($q$select public.arena_update_room(%L::uuid, %L::uuid,
+      array['not-a-topic'], null, 1, 30, 'each', null)$q$,
+    'e0000000-0000-0000-0000-0000000000a1', :'edit_id'),
+  'not available', 'lobby edits refuse unknown topics');
+select public.arena_update_room(
+  'e0000000-0000-0000-0000-0000000000a1', :'edit_id'::uuid,
+  array['up-guest'], null, 2, 20, 'end', 'After Edit') as edited \gset
+select pg_temp.expect(
+  (:'edited'::jsonb->'room'->>'id') = :'edit_id'
+  and (:'edited'::jsonb->'room'->>'code') = :'edit_code'
+  and (:'edited'::jsonb->'room'->>'share_url') =
+      'https://brainoclock.onrender.com/join.html?room=' || :'edit_code'
+  and (:'edited'::jsonb->'room'->>'name') = 'After Edit'
+  and (:'edited'::jsonb->'room'->>'status') = 'lobby'
+  and (:'edited'::jsonb->'room'->>'question_count')::int = 2
+  and (:'edited'::jsonb->'room'->>'seconds_per_question')::int = 20
+  and (:'edited'::jsonb->'room'->>'reveal_mode') = 'end'
+  and ((:'edited'::jsonb->'room'->'topics') ? 'up-guest')
+  and jsonb_array_length(:'edited'::jsonb->'players') = 2
+  and (select count(*) = 2 from public.arena_room_questions
+       where room_id = :'edit_id'::uuid)
+  and (select count(*) = 2 from public.arena_room_players
+       where room_id = :'edit_id'::uuid and score = 0),
+  'the host can edit a lobby room while keeping its id, code, link and players');
+select public.arena_update_room(
+  'e0000000-0000-0000-0000-0000000000a1', :'edit_id'::uuid,
+  array['up-guest'], null, 1, 25, 'each', null) as edited2 \gset
+select pg_temp.expect(
+  (:'edited2'::jsonb->'room'->>'name') = 'After Edit'
+  and (:'edited2'::jsonb->'room'->>'question_count')::int = 1
+  and (:'edited2'::jsonb->'room'->>'seconds_per_question')::int = 25
+  and (:'edited2'::jsonb->'room'->>'reveal_mode') = 'each'
+  and (select count(*) = 1 from public.arena_room_questions
+       where room_id = :'edit_id'::uuid),
+  'omitting the name keeps it and the questions are rebuilt');
+select public.arena_start_room(
+  'e0000000-0000-0000-0000-0000000000a1', :'edit_id'::uuid) as edit_started \gset
+select pg_temp.refused(
+  format($q$select public.arena_update_room(%L::uuid, %L::uuid,
+      array['up-guest'], null, 1, 30, 'each', 'Too Late')$q$,
+    'e0000000-0000-0000-0000-0000000000a1', :'edit_id'),
+  'lobby', 'lobby settings cannot be changed after the room starts');
 
 -- A finished room with only one active player cannot be rematched.
 select public.arena_create_room(

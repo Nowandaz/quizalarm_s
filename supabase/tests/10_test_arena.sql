@@ -79,6 +79,9 @@ select pg_temp.expect(
    where n.nspname = 'public' and c.relname in (
      'arena_rooms', 'arena_room_topics', 'arena_room_questions',
      'arena_room_players', 'arena_room_answers',
+     'arena_room_attempts', 'arena_room_attempt_topics',
+     'arena_room_attempt_questions', 'arena_room_attempt_players',
+     'arena_room_attempt_answers',
      'squads', 'squad_members', 'squad_challenges', 'squad_challenge_topics',
      'squad_challenge_questions', 'squad_challenge_plays', 'squad_play_answers',
      'squad_notices', 'user_blocks', 'user_reports')),
@@ -307,6 +310,9 @@ begin
   foreach t in array array[
     'arena_rooms', 'arena_room_topics', 'arena_room_questions',
     'arena_room_players', 'arena_room_answers',
+    'arena_room_attempts', 'arena_room_attempt_topics',
+    'arena_room_attempt_questions', 'arena_room_attempt_players',
+    'arena_room_attempt_answers',
     'squads', 'squad_members', 'squad_challenges', 'squad_challenge_topics',
     'squad_challenge_questions', 'squad_challenge_plays', 'squad_play_answers',
     'squad_notices', 'user_blocks', 'user_reports'
@@ -507,10 +513,20 @@ values
   ('b0000000-0000-0000-0000-0000000000a1', 'a0000000-0000-0000-0000-0000000000f4',
    1, 'arena-qp1', gen_random_uuid(), 'A', true);
 select pg_temp.expect(
+  (select current_index = 1 and status = 'playing'
+     from public.arena_rooms
+     where id = 'b0000000-0000-0000-0000-0000000000a1'),
+  'when every active player has answered, the reveal is held for five seconds');
+-- Simulate five seconds passing since the latest answer.
+update public.arena_room_answers
+  set answered_at = now() - interval '6 seconds'
+  where room_id = 'b0000000-0000-0000-0000-0000000000a1';
+select public.arena_sync_room('b0000000-0000-0000-0000-0000000000a1');
+select pg_temp.expect(
   (select current_index = 2 and status = 'playing'
      from public.arena_rooms
      where id = 'b0000000-0000-0000-0000-0000000000a1'),
-  'when every active player has answered, the next question starts straight away');
+  'after the five-second reveal hold the next question starts');
 select pg_temp.refused(
   $sql$insert into public.arena_room_answers
       (room_id, user_id, position, question_id, client_answer_id, answer, correct)

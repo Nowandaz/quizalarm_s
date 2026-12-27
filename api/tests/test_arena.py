@@ -48,6 +48,7 @@ class ArenaWorld(World):
         self.blocks: set[tuple[str, str]] = set()
         self.reports: list[dict] = []
         self.rooms: dict[str, dict] = {}
+        self.room_attempts: dict[str, list[dict]] = {}
         self.room_answers: dict[tuple[str, str], list[dict]] = {}
         self.messages: list[dict] = []
         self.next_room_code = 0
@@ -56,6 +57,7 @@ class ArenaWorld(World):
         self.broadcast_headers: list[dict] = []
         self.broadcast_status = 200
         self.next_code = 0
+        self.clock = datetime.now(timezone.utc)
 
     # ----------------------------------------------------------- helpers
     def name(self, user_id: str) -> str:
@@ -63,6 +65,72 @@ class ArenaWorld(World):
 
     def fail(self, code: str, message: str) -> httpx.Response:
         return httpx.Response(400, json={"code": code, "message": message})
+
+    def advance(self, seconds: float) -> None:
+        self.clock += timedelta(seconds=seconds)
+
+    def _now(self) -> datetime:
+        return self.clock
+
+    def _iso(self, dt: datetime | None = None) -> str:
+        return (dt or self._now()).isoformat()
+
+    @staticmethod
+    def _parse(value) -> datetime | None:
+        if not isinstance(value, str):
+            return None
+        try:
+            return datetime.fromisoformat(value)
+        except ValueError:
+            return None
+
+    def _sync_room(self, room: dict) -> None:
+        """Mirror the server's get-ready countdown and five-second hold."""
+        if room["status"] != "playing":
+            return
+        now = self._now()
+        if room["current_index"] < 1:
+            starts = self._parse(room.get("starts_at"))
+            if starts is not None and now < starts:
+                return
+            room["current_index"] = 1
+            room["question_started_at"] = self._iso(now)
+            room["question_deadline"] = self._iso(
+                now + timedelta(seconds=room["seconds_per_question"]))
+            room["expires_at"] = self._iso(
+                now + timedelta(seconds=room["question_count"] *
+                                  (room["seconds_per_question"] + 6)))
+        while room["status"] == "playing":
+            active = [u for u, m in room["members"].items() if m["left_at"] is None]
+            at_pos = [
+                (u, a) for u in active
+                for a in self.room_answers.get((room["id"], u), [])
+                if a["position"] == room["current_index"]
+            ]
+            latest = max((self._parse(a["answered_at"]) for _, a in at_pos
+                          if self._parse(a["answered_at"]) is not None), default=None)
+            all_answered = bool(active) and len(at_pos) == len(active)
+            if all_answered:
+                if latest is None or now < latest + timedelta(seconds=5):
+                    return
+            else:
+                deadline = self._parse(room.get("question_deadline"))
+                if deadline is not None and now <= deadline + timedelta(seconds=1):
+                    return
+                if latest is not None and now < latest + timedelta(seconds=5):
+                    return
+            if room["current_index"] >= room["question_count"]:
+                room["status"] = "finished"
+                room["finished_at"] = self._iso(now)
+                return
+            room["current_index"] += 1
+            room["question_started_at"] = self._iso(now)
+            room["question_deadline"] = self._iso(
+                now + timedelta(seconds=room["seconds_per_question"]))
+            remaining = room["question_count"] - room["current_index"] + 1
+            room["expires_at"] = self._iso(
+                now + timedelta(seconds=remaining *
+                                  (room["seconds_per_question"] + 6)))
 
     def challenge_json(self, challenge: dict, viewer: str) -> dict:
         play = self.plays.get((challenge["id"], viewer))
@@ -120,11 +188,13 @@ class ArenaWorld(World):
     # ---------------------------------------------------------- live rooms
     def room_state(self, room_id: str, viewer: str) -> dict:
         r = self.rooms[room_id]
+        self._sync_room(r)
         ended = r["status"] in ("finished", "cancelled", "expired")
         show = ended or r["reveal_mode"] == "each"
         mine = r["members"].get(viewer, {})
         answers = self.room_answers.get((room_id, viewer), [])
-        answered_current = r["status"] == "playing" and any(
+        live_q = r["status"] == "playing" and r["current_index"] >= 1
+        answered_current = live_q and any(
             a["position"] == r["current_index"] for a in answers)
         players = []
         for uid, m in r["members"].items():
@@ -132,7 +202,7 @@ class ArenaWorld(World):
                 "user_id": uid, "display_name": self.name(uid),
                 "is_host": uid == r["host_id"], "is_you": uid == viewer,
                 "joined_at": "now", "left": m["left_at"] is not None,
-                "answered_current": r["status"] == "playing" and any(
+                "answered_current": live_q and any(
                     a["position"] == r["current_index"]
                     for a in self.room_answers.get((room_id, uid), [])),
             }
@@ -143,13 +213,13 @@ class ArenaWorld(World):
             players.append(row)
         question = None
         your_answer = None
-        if (r["status"] == "playing" and mine.get("left_at") is None
+        if (live_q and mine.get("left_at") is None
                 and not answered_current):
             q = r["questions"][r["current_index"] - 1]
             question = {"position": r["current_index"], "id": q["id"],
                         "type": q["type"], "text": q["text"],
                         "options": q["options"], "image_path": ""}
-        elif (r["status"] == "playing" and mine.get("left_at") is None
+        elif (live_q and mine.get("left_at") is None
               and answered_current):
             a = next(a for a in answers if a["position"] == r["current_index"])
             q = r["questions"][a["position"] - 1]
@@ -186,10 +256,14 @@ class ArenaWorld(World):
             "seconds_per_question": r["seconds_per_question"],
             "reveal_mode": r["reveal_mode"], "uses_premium": r["uses_premium"],
             "current_index": r["current_index"],
-            "question_started_at": r["started_at"],
-            "question_deadline": r["started_at"],
+            "attempt": r.get("attempt", 1),
+            "starts_at": r.get("starts_at"),
+            "question_started_at": r.get("question_started_at"),
+            "question_deadline": r.get("question_deadline"),
             "expires_at": r["expires_at"], "started_at": r["started_at"],
             "finished_at": r["finished_at"], "created_at": r["created_at"],
+            "topics": list(r.get("topics") or []),
+            "units": list(r.get("units") or []),
             "is_host": r["host_id"] == viewer, "server_time": "now",
         }
         you = None
@@ -223,6 +297,122 @@ class ArenaWorld(World):
                        "alt_answers": q["alt_answers"],
                        "explanation": q["explanation"]},
         }
+
+    def archive_room(self, room: dict) -> dict:
+        archived = {
+            "id": str(uuid.uuid4()), "room_id": room["id"],
+            "attempt": room.get("attempt", 1),
+            "code": room["code"], "name": room.get("name", "Arena room"),
+            "host_id": room["host_id"], "status": room["status"],
+            "question_count": room["question_count"],
+            "seconds_per_question": room["seconds_per_question"],
+            "reveal_mode": room["reveal_mode"],
+            "uses_premium": room["uses_premium"],
+            "current_index": room["current_index"],
+            "starts_at": room.get("starts_at"),
+            "question_started_at": room.get("question_started_at"),
+            "question_deadline": room.get("question_deadline"),
+            "expires_at": room["expires_at"], "started_at": room["started_at"],
+            "finished_at": room["finished_at"], "created_at": room["created_at"],
+            "topics": list(room.get("topics") or []),
+            "units": list(room.get("units") or []),
+            "questions": [dict(q) for q in room["questions"]],
+            "members": {uid: dict(m) for uid, m in room["members"].items()},
+            "answers": {
+                uid: [dict(a) for a in self.room_answers.get((room["id"], uid), [])]
+                for uid in room["members"]},
+        }
+        self.room_attempts.setdefault(room["id"], []).append(archived)
+        return archived
+
+    def attempt_history_row(self, a: dict, actor: str) -> dict | None:
+        m = a["members"].get(actor)
+        if m is None:
+            return None
+        ended = a["status"] in ("finished", "cancelled", "expired")
+        return {
+            "kind": "room", "id": a["id"], "room_id": a["room_id"],
+            "attempt_id": a["id"], "attempt": a["attempt"],
+            "code": a["code"], "name": a["name"], "status": a["status"],
+            "host_id": a["host_id"], "host_name": self.name(a["host_id"]),
+            "question_count": a["question_count"],
+            "seconds_per_question": a["seconds_per_question"],
+            "reveal_mode": a["reveal_mode"],
+            "player_count": sum(1 for x in a["members"].values()
+                                if x["left_at"] is None),
+            "your_score": m["score"], "your_correct": m["correct_count"],
+            "your_answered": m["answered_count"],
+            "your_time_ms": m["total_time_ms"],
+            "joined_at": "now", "left": m["left_at"] is not None,
+            "created_at": a["created_at"], "started_at": a["started_at"],
+            "finished_at": a["finished_at"], "can_review": ended,
+        }
+
+    def attempt_review(self, a: dict, actor: str) -> dict:
+        players = []
+        for uid, m in a["members"].items():
+            players.append({
+                "user_id": uid, "display_name": self.name(uid),
+                "is_host": uid == a["host_id"], "is_you": uid == actor,
+                "joined_at": "now", "left": m["left_at"] is not None,
+                "answered_current": False, "score": m["score"],
+                "correct_count": m["correct_count"],
+                "answered_count": m["answered_count"],
+                "total_time_ms": m["total_time_ms"],
+            })
+        rows = list(a["members"].items())
+        results = []
+        for uid, m in rows:
+            greater = sum(1 for _, o in rows if o["score"] > m["score"])
+            results.append({
+                "rank": 1 + greater, "user_id": uid,
+                "display_name": self.name(uid), "is_you": uid == actor,
+                "score": m["score"], "correct_count": m["correct_count"],
+                "answered_count": m["answered_count"],
+                "total_time_ms": m["total_time_ms"],
+                "left": m["left_at"] is not None,
+            })
+        results.sort(key=lambda x: (-x["score"], x["total_time_ms"],
+                                    x["display_name"].lower(), x["user_id"]))
+        answers = {x["position"]: x for x in a["answers"].get(actor, [])}
+        questions = []
+        for idx, q in enumerate(a["questions"], 1):
+            ans = answers.get(idx)
+            questions.append({
+                "position": idx, "id": q["id"], "type": q["type"],
+                "text": q["text"], "options": q["options"], "image_path": "",
+                "correct_answer": q["answer"], "alt_answers": q["alt_answers"],
+                "explanation": q["explanation"],
+                "your_answer": None if ans is None else {
+                    "answer": ans["answer"], "correct": ans["correct"],
+                    "elapsed_ms": ans["elapsed_ms"], "points": ans["points"],
+                    "answered_at": ans["answered_at"]},
+            })
+        mine = a["members"][actor]
+        room = {
+            "id": a["room_id"], "attempt_id": a["id"], "attempt": a["attempt"],
+            "code": a["code"], "name": a["name"],
+            "share_url": f"https://brainoclock.onrender.com/join.html?room={a['code']}",
+            "host_id": a["host_id"], "host_name": self.name(a["host_id"]),
+            "status": a["status"], "question_count": a["question_count"],
+            "seconds_per_question": a["seconds_per_question"],
+            "reveal_mode": a["reveal_mode"], "uses_premium": a["uses_premium"],
+            "current_index": a["current_index"], "starts_at": a["starts_at"],
+            "question_started_at": a["question_started_at"],
+            "question_deadline": a["question_deadline"],
+            "expires_at": a["expires_at"], "started_at": a["started_at"],
+            "finished_at": a["finished_at"], "created_at": a["created_at"],
+            "topics": a["topics"], "units": a["units"],
+            "is_host": a["host_id"] == actor, "server_time": "now",
+        }
+        you = {"user_id": actor, "left": mine["left_at"] is not None,
+               "answered_current": False, "score": mine["score"],
+               "correct_count": mine["correct_count"],
+               "answered_count": mine["answered_count"],
+               "total_time_ms": mine["total_time_ms"]}
+        return {"room": room, "players": players, "you": you,
+                "question": None, "your_answer": None, "results": results,
+                "questions": questions}
 
     def message_json(self, m: dict, viewer: str, can_delete: bool) -> dict:
         return {"id": m["id"], "squad_id": m["squad_id"], "user_id": m["user_id"],
@@ -259,23 +449,33 @@ class ArenaWorld(World):
 
         if name == "arena_history":
             room_rows = []
+            for rid, attempts in self.room_attempts.items():
+                for a in attempts:
+                    row = self.attempt_history_row(a, actor)
+                    if row is not None:
+                        room_rows.append(row)
             for rid, r in self.rooms.items():
                 m = r["members"].get(actor)
                 if not m:
                     continue
                 ended = r["status"] in ("finished", "cancelled", "expired")
                 room_rows.append({
-                    "kind": "room", "id": rid, "code": r["code"],
+                    "kind": "room", "id": rid, "room_id": rid,
+                    "attempt_id": None, "attempt": r.get("attempt", 1),
+                    "code": r["code"],
                     "name": r.get("name", "Arena room"), "status": r["status"],
                     "host_id": r["host_id"], "host_name": self.name(r["host_id"]),
                     "question_count": r["question_count"],
                     "seconds_per_question": r["seconds_per_question"],
+                    "reveal_mode": r["reveal_mode"],
                     "player_count": sum(1 for x in r["members"].values() if x["left_at"] is None),
                     "your_score": m["score"], "your_correct": m["correct_count"],
                     "your_answered": m["answered_count"], "your_time_ms": m["total_time_ms"],
                     "joined_at": "now", "left": m["left_at"] is not None,
                     "created_at": r["created_at"], "started_at": r["started_at"],
                     "finished_at": r["finished_at"], "can_review": ended})
+            room_rows.sort(key=lambda x: x.get("finished_at") or x.get("started_at")
+                           or x["created_at"], reverse=True)
             challenge_rows = []
             for (cid, uid), play in self.plays.items():
                 if uid != actor:
@@ -644,16 +844,22 @@ class ArenaWorld(World):
             code = "".join(alphabet[(n * 5 + i * 7) % len(alphabet)] for i in range(6))
             rid = str(uuid.uuid4())
             questions = [dict(q) for q in (QUESTIONS * 4)[:qc]]
+            now = self._now()
             self.rooms[rid] = {
                 "id": rid, "code": code, "name": rname,
                 "host_id": actor, "status": "lobby",
+                "attempt": 1,
                 "question_count": qc,
                 "seconds_per_question": body["seconds_per_question"],
                 "reveal_mode": body["reveal_mode"],
                 "uses_premium": "arena-tp" in (body.get("topics") or []),
+                "topics": list(body.get("topics") or []),
+                "units": list(body.get("units") or []),
                 "current_index": 0, "started_at": None, "finished_at": None,
-                "created_at": "2026-12-23T10:00:00+00:00",
-                "expires_at": "2026-12-23T10:30:00+00:00",
+                "starts_at": None, "question_started_at": None,
+                "question_deadline": None,
+                "created_at": self._iso(now),
+                "expires_at": self._iso(now + timedelta(minutes=30)),
                 "questions": questions,
                 "members": {actor: {"left_at": None, "score": 0,
                                     "correct_count": 0, "answered_count": 0,
@@ -736,10 +942,63 @@ class ArenaWorld(World):
             active = sum(1 for x in room["members"].values() if x["left_at"] is None)
             if active < 2:
                 return self.fail("23514", "At least 2 players are needed to start.")
+            now = self._now()
             room["status"] = "playing"
-            room["current_index"] = 1
-            room["started_at"] = "2026-12-23T10:00:00+00:00"
+            room["current_index"] = 0
+            room["started_at"] = self._iso(now)
+            room["starts_at"] = self._iso(now + timedelta(seconds=5))
+            room["question_started_at"] = None
+            room["question_deadline"] = None
+            room["finished_at"] = None
+            room["expires_at"] = self._iso(
+                now + timedelta(seconds=5 + room["question_count"] *
+                                      (room["seconds_per_question"] + 6)))
             return httpx.Response(200, json=self.room_state(rid, actor))
+
+        if name == "arena_update_room":
+            room = self.rooms.get(body["room"])
+            if room is None:
+                return self.fail("P0002", "No such room.")
+            if actor not in self.profiles:
+                return self.fail("P0002", "No such account.")
+            if room["host_id"] != actor:
+                return self.fail("42501", "Only the host can edit this room.")
+            if room["status"] != "lobby":
+                return self.fail("23514", "Room settings can only be changed in the lobby.")
+            if self.profiles[actor]["plan"] != "premium":
+                return self.fail("42501", "Live rooms need a paid plan.")
+            new_name = body.get("new_name")
+            if new_name is not None:
+                clean_name = new_name.strip()
+                if not 1 <= len(clean_name) <= 60:
+                    return self.fail("23514", "Give your room a name of 1 to 60 characters.")
+            else:
+                clean_name = None
+            qc = body.get("question_count") or 0
+            if qc < 1 or qc > 20:
+                return self.fail("23514", "Choose between 1 and 20 questions.")
+            secs = body.get("seconds_per_question") or 0
+            if not 5 <= secs <= 120:
+                return self.fail("23514", "Choose 5 to 120 seconds per question.")
+            if body.get("reveal_mode") not in ("each", "end"):
+                return self.fail("23514", "Choose to reveal each answer or at the end.")
+            topics = [t.strip() for t in (body.get("topics") or []) if t.strip()]
+            units = [u.strip() for u in (body.get("units") or []) if u.strip()]
+            if not topics and not units:
+                return self.fail("23514", "Choose at least one topic.")
+            allowed_topics = {"arena-tg", "arena-tp"}
+            allowed_units = {"lr-unit"}
+            if any(t not in allowed_topics for t in topics) or any(
+                    u not in allowed_units for u in units):
+                return self.fail("23514", "One of the chosen topics is not available.")
+            if new_name is not None:
+                room["name"] = clean_name
+            room.update(
+                question_count=qc, seconds_per_question=secs,
+                reveal_mode=body["reveal_mode"], topics=topics, units=units,
+                uses_premium="arena-tp" in topics,
+                questions=[dict(q) for q in (QUESTIONS * 4)[:qc]])
+            return httpx.Response(200, json=self.room_state(room["id"], actor))
 
         if name == "arena_room_question":
             rid = body["room"]
@@ -757,8 +1016,8 @@ class ArenaWorld(World):
                 "question_count": room["question_count"],
                 "position": room["current_index"],
                 "answered": state["you"]["answered_current"],
-                "question_started_at": room["started_at"],
-                "deadline": room["started_at"], "server_time": "now",
+                "question_started_at": room.get("question_started_at"),
+                "deadline": room.get("question_deadline"), "server_time": "now",
                 "question": state["question"],
             })
 
@@ -775,8 +1034,11 @@ class ArenaWorld(World):
                           if a["client_answer_id"] == cid), None)
             if saved is not None:
                 return httpx.Response(200, json=self.room_key(rid, saved["position"]))
+            self._sync_room(room)
             if room["status"] != "playing":
                 return self.fail("23514", "This game is not running.")
+            if room["current_index"] < 1:
+                return self.fail("23514", "That question is unavailable.")
             if any(a["position"] == room["current_index"]
                    for a in self.room_answers.get((rid, actor), [])):
                 return self.fail("23514", "You have already answered that question.")
@@ -793,11 +1055,17 @@ class ArenaWorld(World):
             saved = next((a for a in self.room_answers.get((rid, actor), [])
                           if a["client_answer_id"] == body["client_answer_id"]), None)
             if saved is None:
+                self._sync_room(room)
                 if room["status"] != "playing":
                     return self.fail("23514", "This game is not running.")
+                if room["current_index"] < 1:
+                    return self.fail("23514", "That is not the live question.")
                 q = room["questions"][room["current_index"] - 1]
                 if q["id"] != body["question_id"]:
                     return self.fail("23514", "That is not the live question.")
+                deadline = self._parse(room.get("question_deadline"))
+                if deadline is not None and self._now() > deadline + timedelta(seconds=1):
+                    return self.fail("23514", "Time is up for that question.")
                 correct = bool(body["correct"])
                 saved = {
                     "position": room["current_index"], "question_id": q["id"],
@@ -805,13 +1073,14 @@ class ArenaWorld(World):
                     "answer": body["answer"], "correct": correct,
                     "elapsed_ms": 1000,
                     "points": 1000 + 417 if correct else 0,
-                    "answered_at": "now",
+                    "answered_at": self._iso(self._now()),
                 }
                 self.room_answers.setdefault((rid, actor), []).append(saved)
                 mine["score"] += saved["points"]
                 mine["correct_count"] += 1 if correct else 0
                 mine["answered_count"] += 1
                 mine["total_time_ms"] += saved["elapsed_ms"] if correct else 0
+                self._sync_room(room)
             return httpx.Response(200, json=self.answer_result(rid, actor, saved))
 
         if name == "arena_leave_room":
@@ -825,9 +1094,9 @@ class ArenaWorld(World):
             ended = False
             if room["host_id"] == actor and room["status"] in ("lobby", "playing"):
                 room["status"] = "cancelled"
-                room["finished_at"] = "now"
+                room["finished_at"] = self._iso()
                 ended = True
-            mine["left_at"] = "now"
+            mine["left_at"] = self._iso()
             return httpx.Response(200, json={
                 "left": True, "room_ended": ended, "status": room["status"]})
 
@@ -857,23 +1126,55 @@ class ArenaWorld(World):
             if not any(t in ("arena-tg", "arena-tp", "lr-guest", "lr-unit")
                        for t in (body.get("topics") or []) + (body.get("units") or [])):
                 return self.fail("23514", "One of the chosen topics is not available.")
+            # Keep the finished attempt before wiping the live room's data.
+            self.archive_room(room)
             for key in list(self.room_answers):
                 if key[0] == rid:
                     self.room_answers.pop(key, None)
             for m in room["members"].values():
                 m.update(score=0, correct_count=0, answered_count=0, total_time_ms=0)
+            now = self._now()
+            qc_secs = body["seconds_per_question"]
             room["questions"] = [dict(q) for q in (QUESTIONS * 4)[:qc]]
-            room.update(question_count=qc,
-                        seconds_per_question=body["seconds_per_question"],
-                        reveal_mode=body["reveal_mode"],
-                        uses_premium="arena-tp" in (body.get("topics") or []),
-                        status="playing", current_index=1,
-                        started_at="2026-12-23T10:05:00+00:00",
-                        finished_at=None)
+            room.update(
+                question_count=qc,
+                seconds_per_question=qc_secs,
+                reveal_mode=body["reveal_mode"],
+                uses_premium="arena-tp" in (body.get("topics") or []),
+                topics=list(body.get("topics") or []),
+                units=list(body.get("units") or []),
+                attempt=room.get("attempt", 1) + 1,
+                status="playing", current_index=0,
+                started_at=self._iso(now),
+                starts_at=self._iso(now + timedelta(seconds=5)),
+                question_started_at=None, question_deadline=None,
+                finished_at=None,
+                expires_at=self._iso(
+                    now + timedelta(seconds=5 + qc * (qc_secs + 6))))
             return httpx.Response(200, json=self.room_state(rid, actor))
 
         if name == "arena_room_review":
             rid = body["room"]
+            attempt_id = body.get("attempt")
+            archived = None
+            if rid not in self.rooms:
+                archived = next((a for attempts in self.room_attempts.values()
+                                 for a in attempts if a["id"] == rid), None)
+                if archived is None:
+                    return self.fail("P0002", "No such room.")
+                rid = archived["room_id"]
+                if attempt_id is None:
+                    attempt_id = archived["id"]
+                elif attempt_id != archived["id"]:
+                    return self.fail("P0002", "That room attempt is not available.")
+            if attempt_id is not None:
+                archived = next((a for a in self.room_attempts.get(rid, [])
+                                 if a["id"] == attempt_id), None)
+                if archived is None:
+                    return self.fail("P0002", "That room attempt is not available.")
+                if actor not in archived["members"]:
+                    return self.fail("42501", "You are not in this room.")
+                return httpx.Response(200, json=self.attempt_review(archived, actor))
             room = self.rooms.get(rid)
             if room is None:
                 return self.fail("P0002", "No such room.")
@@ -1252,10 +1553,23 @@ def test_live_room_create_join_start_answer_and_leave(client, arena):
     assert client.post(f"/v1/arena/rooms/{rid}/start", headers=auth("good")).status_code == 403
     started = client.post(f"/v1/arena/rooms/{rid}/start", headers=auth("rich"))
     assert started.status_code == 200 and started.json()["room"]["status"] == "playing"
+    # The room first shows a get-ready countdown with no question loaded.
+    countdown = started.json()
+    assert countdown["room"]["current_index"] == 0
+    assert countdown["room"]["starts_at"] is not None
+    assert countdown["question"] is None and countdown["your_answer"] is None
+    too_early = client.post(f"/v1/arena/rooms/{rid}/answer", headers=auth("good"), json={
+        "question_id": "q-saq", "answer": "Adrenaline",
+        "client_answer_id": str(uuid.uuid4())})
+    assert too_early.status_code == 400
+    early = client.get(f"/v1/arena/rooms/{rid}", headers=auth("good")).json()
+    assert early["room"]["current_index"] == 0 and early["question"] is None
+    arena.advance(5)
 
     guest_state = client.get(f"/v1/arena/rooms/{rid}", headers=auth("good"))
     assert guest_state.status_code == 200
     body = guest_state.json()
+    assert body["room"]["current_index"] == 1
     assert body["question"]["id"] == "q-saq" and body["question"]["position"] == 1
     assert "answer" not in body["question"] and "Adrenaline" not in guest_state.text
     asked = client.get(f"/v1/arena/rooms/{rid}/question", headers=auth("good"))
@@ -1310,6 +1624,8 @@ def test_end_reveal_hides_verdict_until_finished(client, arena):
     code = arena.rooms[rid]["code"]
     client.post("/v1/arena/rooms/join", headers=auth("good"), json={"code": code})
     client.post(f"/v1/arena/rooms/{rid}/start", headers=auth("rich"))
+    arena.advance(5)
+    client.get(f"/v1/arena/rooms/{rid}", headers=auth("good"))
 
     client_id = str(uuid.uuid4())
     answer = client.post(f"/v1/arena/rooms/{rid}/answer", headers=auth("good"), json={
@@ -1414,12 +1730,16 @@ def test_live_room_mutations_broadcast_private_refresh_hints(client, arena):
     before = len(arena.broadcasts)
     started = client.post(f"/v1/arena/rooms/{rid}/start", headers=auth("rich"))
     assert started.status_code == 200
+    assert started.json()["room"]["current_index"] == 0
+    assert started.json()["question"] is None
     assert _hint_pairs(arena.broadcasts[before:]) == {
         ("room_started", f"arena:room:{rid}"),
     }
 
+    arena.advance(5)
     before = len(arena.broadcasts)
-    question_id = started.json()["question"]["id"]
+    live = client.get(f"/v1/arena/rooms/{rid}", headers=auth("rich")).json()
+    question_id = live["question"]["id"]
     answer = client.post(f"/v1/arena/rooms/{rid}/answer", headers=auth("good"), json={
         "question_id": question_id, "answer": "wrong",
         "client_answer_id": str(uuid.uuid4())})
@@ -1621,6 +1941,11 @@ def test_room_rematch_review_and_history(client, arena):
     rid, code = created["room"]["id"], created["room"]["code"]
     client.post("/v1/arena/rooms/join", headers=auth("good"), json={"code": code})
     client.post(f"/v1/arena/rooms/{rid}/start", headers=auth("rich"))
+    arena.advance(5)
+    first_q = client.get(f"/v1/arena/rooms/{rid}", headers=auth("good")).json()["question"]
+    assert client.post(f"/v1/arena/rooms/{rid}/answer", headers=auth("good"), json={
+        "question_id": first_q["id"], "answer": "Adrenaline",
+        "client_answer_id": str(uuid.uuid4())}).status_code == 200
     # A running room cannot be reviewed or rematched yet.
     assert client.get(f"/v1/arena/rooms/{rid}/review",
                       headers=auth("good")).status_code == 400
@@ -1641,7 +1966,7 @@ def test_room_rematch_review_and_history(client, arena):
     body = review.json()
     assert len(body["questions"]) == 2
     assert body["questions"][0]["correct_answer"] == "Adrenaline"
-    assert body["questions"][0]["your_answer"] is None
+    assert body["questions"][0]["your_answer"]["correct"] is True
 
     before = len(arena.broadcasts)
     assert client.post(f"/v1/arena/rooms/{rid}/rematch", headers=auth("good"),
@@ -1657,9 +1982,180 @@ def test_room_rematch_review_and_history(client, arena):
     assert fresh["room"]["name"] == "Replay"
     assert fresh["room"]["question_count"] == 1
     assert fresh["room"]["reveal_mode"] == "end"
+    assert fresh["room"]["attempt"] == 2
+    assert fresh["room"]["current_index"] == 0
+    assert fresh["room"]["starts_at"] is not None
+    assert fresh["question"] is None
     assert arena.rooms[rid]["members"][U2]["score"] == 0
     assert arena.rooms[rid]["members"][U1]["score"] == 0
     assert ("room_rematched", f"arena:room:{rid}") in _hint_pairs(arena.broadcasts[before:])
+
+    # Both attempts are listed: the archived first game and the live rematch.
+    history = client.get("/v1/arena/history", headers=auth("good")).json()["rooms"]
+    archived_row = next(r for r in history
+                        if r["room_id"] == rid and r["attempt"] == 1)
+    live_row = next(r for r in history
+                    if r["room_id"] == rid and r["attempt"] == 2)
+    assert archived_row["id"] != rid and archived_row["attempt_id"] == archived_row["id"]
+    assert archived_row["can_review"] is True and archived_row["your_score"] == 1417
+    assert live_row["id"] == rid and live_row["attempt_id"] is None
+    assert live_row["can_review"] is False
+    archive_id = archived_row["id"]
+
+    # The archived attempt is still reviewable by id or query parameter, and
+    # the running rematch does not replace it in history.
+    for path in (f"/v1/arena/rooms/{rid}/review?attempt={archive_id}",
+                 f"/v1/arena/rooms/{archive_id}/review"):
+        old = client.get(path, headers=auth("good"))
+        assert old.status_code == 200, old.text
+        old_body = old.json()
+        assert old_body["room"]["id"] == rid
+        assert old_body["room"]["attempt"] == 1
+        assert old_body["room"]["attempt_id"] == archive_id
+        assert len(old_body["questions"]) == 2
+        assert old_body["questions"][0]["correct_answer"] == "Adrenaline"
+        assert old_body["questions"][0]["your_answer"]["correct"] is True
+    assert client.get(f"/v1/arena/rooms/{rid}/review?attempt={archive_id}",
+                      headers=auth("other")).status_code == 403
+    assert client.get(f"/v1/arena/rooms/{rid}/review",
+                      headers=auth("good")).status_code == 400
+
+    # Finishing the rematch keeps both attempts, each reviewable separately.
+    arena.advance(5)
+    client.get(f"/v1/arena/rooms/{rid}", headers=auth("good"))
+    arena.rooms[rid]["status"] = "finished"
+    arena.rooms[rid]["finished_at"] = arena._iso()
+    history = client.get("/v1/arena/history", headers=auth("good")).json()["rooms"]
+    attempts = [r for r in history if r["room_id"] == rid]
+    assert sorted(r["attempt"] for r in attempts) == [1, 2]
+    assert all(r["can_review"] for r in attempts)
+    latest = client.get(f"/v1/arena/rooms/{rid}/review", headers=auth("good"))
+    assert latest.status_code == 200
+    assert latest.json()["room"]["attempt"] == 2
+    assert len(latest.json()["questions"]) == 1
+    again = client.get(f"/v1/arena/rooms/{rid}/review?attempt={archive_id}",
+                       headers=auth("good"))
+    assert again.status_code == 200
+    assert len(again.json()["questions"]) == 2
+
+
+def test_reveal_holds_five_seconds_and_late_answer_holds(client, arena):
+    created = client.post("/v1/arena/rooms", headers=auth("rich"), json={
+        "name": "Hold", "topics": ["arena-tg"], "question_count": 2,
+        "seconds_per_question": 5, "reveal_mode": "each"}).json()
+    rid, code = created["room"]["id"], created["room"]["code"]
+    client.post("/v1/arena/rooms/join", headers=auth("good"), json={"code": code})
+    client.post(f"/v1/arena/rooms/{rid}/start", headers=auth("rich"))
+    arena.advance(5)
+
+    for who, answer in (("good", "Adrenaline"), ("rich", "Adrenaline")):
+        q = client.get(f"/v1/arena/rooms/{rid}", headers=auth(who)).json()["question"]
+        assert q["id"] == "q-saq"
+        res = client.post(f"/v1/arena/rooms/{rid}/answer", headers=auth(who), json={
+            "question_id": q["id"], "answer": answer,
+            "client_answer_id": str(uuid.uuid4())})
+        assert res.status_code == 200, res.text
+
+    # Everyone answered, but the revealed answer stays up for five seconds.
+    held = client.get(f"/v1/arena/rooms/{rid}", headers=auth("good")).json()
+    assert held["room"]["current_index"] == 1
+    assert held["your_answer"]["submitted"] is True
+    assert held["your_answer"]["correct"] is True
+    assert held["your_answer"]["correct_answer"] == "Adrenaline"
+    arena.advance(4)
+    still = client.get(f"/v1/arena/rooms/{rid}", headers=auth("good")).json()
+    assert still["room"]["current_index"] == 1
+    assert still["your_answer"]["correct_answer"] == "Adrenaline"
+    arena.advance(1.1)
+    nxt = client.get(f"/v1/arena/rooms/{rid}", headers=auth("good")).json()
+    assert nxt["room"]["current_index"] == 2
+    assert nxt["question"]["id"] == "q-mcq"
+
+    # A late answer inside the one-second grace still keeps its reveal for
+    # five seconds even after the timer has run out.
+    arena.advance(5.8)
+    q2 = client.get(f"/v1/arena/rooms/{rid}", headers=auth("good")).json()["question"]
+    assert q2["id"] == "q-mcq"
+    late = client.post(f"/v1/arena/rooms/{rid}/answer", headers=auth("good"), json={
+        "question_id": "q-mcq", "answer": "Atenolol",
+        "client_answer_id": str(uuid.uuid4())})
+    assert late.status_code == 200, late.text
+    arena.advance(1)
+    revealed = client.get(f"/v1/arena/rooms/{rid}", headers=auth("good")).json()
+    assert revealed["room"]["current_index"] == 2
+    assert revealed["your_answer"]["correct_answer"] == "Atenolol"
+    assert revealed["your_answer"]["correct"] is True
+    arena.advance(3.8)
+    waiting = client.get(f"/v1/arena/rooms/{rid}", headers=auth("good")).json()
+    assert waiting["room"]["current_index"] == 2
+    assert waiting["room"]["status"] == "playing"
+    arena.advance(0.3)
+    ended = client.get(f"/v1/arena/rooms/{rid}", headers=auth("good")).json()
+    assert ended["room"]["status"] == "finished"
+    assert ended["results"][0]["is_you"] is True
+    assert ended["results"][0]["score"] > 0
+
+
+def test_host_updates_lobby_room_settings(client, arena):
+    created = client.post("/v1/arena/rooms", headers=auth("rich"), json={
+        "name": "Before", "topics": ["arena-tg"], "question_count": 2,
+        "seconds_per_question": 30, "reveal_mode": "each"})
+    assert created.status_code == 200, created.text
+    room = created.json()["room"]
+    rid, code, share = room["id"], room["code"], room["share_url"]
+    client.post("/v1/arena/rooms/join", headers=auth("good"), json={"code": code})
+
+    edit = {"name": "  After  ", "topics": ["arena-tp"], "question_count": 3,
+            "seconds_per_question": 45, "reveal_mode": "end"}
+    assert client.post(f"/v1/arena/rooms/{rid}/update", headers=auth("good"),
+                       json=edit).status_code == 403
+
+    before = len(arena.broadcasts)
+    updated = client.post(f"/v1/arena/rooms/{rid}/update", headers=auth("rich"),
+                          json=edit)
+    assert updated.status_code == 200, updated.text
+    edited = updated.json()
+    assert edited["room"]["id"] == rid and edited["room"]["code"] == code
+    assert edited["room"]["share_url"] == share
+    assert edited["room"]["name"] == "After"
+    assert edited["room"]["question_count"] == 3
+    assert edited["room"]["seconds_per_question"] == 45
+    assert edited["room"]["reveal_mode"] == "end"
+    assert edited["room"]["topics"] == ["arena-tp"]
+    assert edited["room"]["units"] == []
+    assert edited["room"]["is_host"] is True
+    assert len(edited["players"]) == 2
+    assert ("room_updated", f"arena:room:{rid}") in _hint_pairs(arena.broadcasts[before:])
+
+    again = client.get(f"/v1/arena/rooms/{rid}", headers=auth("good")).json()
+    assert again["room"]["id"] == rid and again["room"]["name"] == "After"
+    assert again["room"]["question_count"] == 3
+    listed = client.get("/v1/arena/rooms", headers=auth("rich")).json()["rooms"]
+    assert any(row["id"] == rid and row["name"] == "After" for row in listed)
+
+    # Omitting the name keeps the current one.
+    keep_name = {"topics": ["arena-tg"], "question_count": 1,
+                 "seconds_per_question": 20, "reveal_mode": "each"}
+    renamed = client.post(f"/v1/arena/rooms/{rid}/update", headers=auth("rich"),
+                          json=keep_name)
+    assert renamed.status_code == 200 and renamed.json()["room"]["name"] == "After"
+    assert renamed.json()["room"]["question_count"] == 1
+
+    assert client.post(f"/v1/arena/rooms/{rid}/update", headers=auth("rich"), json={
+        "topics": ["arena-tg"], "question_count": 0,
+        "seconds_per_question": 20}).status_code == 422
+    bad_topic = client.post(f"/v1/arena/rooms/{rid}/update", headers=auth("rich"), json={
+        "topics": ["not-a-topic"], "question_count": 1,
+        "seconds_per_question": 20})
+    assert bad_topic.status_code == 400
+    missing = "00000000-0000-0000-0000-000000000099"
+    assert client.post(f"/v1/arena/rooms/{missing}/update", headers=auth("rich"),
+                       json=keep_name).status_code == 404
+
+    # Once the game starts, lobby edits are refused.
+    assert client.post(f"/v1/arena/rooms/{rid}/start", headers=auth("rich")).status_code == 200
+    assert client.post(f"/v1/arena/rooms/{rid}/update", headers=auth("rich"),
+                       json=keep_name).status_code == 400
 
 
 def test_challenge_review_and_history(client, arena):

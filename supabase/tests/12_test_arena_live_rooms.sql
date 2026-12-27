@@ -167,9 +167,10 @@ select public.arena_start_room(
   'c0000000-0000-0000-0000-0000000000a1', :'room_id'::uuid) as playing \gset
 select pg_temp.expect(
   (:'playing'::jsonb->'room'->>'status') = 'playing'
-  and (:'playing'::jsonb->'room'->>'current_index')::int = 1
-  and (:'playing'::jsonb->'question'->>'id') is not null,
-  'the host starts and the first question is live');
+  and (:'playing'::jsonb->'room'->>'current_index')::int = 0
+  and (:'playing'::jsonb->'room'->>'starts_at') is not null
+  and (:'playing'::jsonb->'question') = 'null'::jsonb,
+  'the host starts and the room first shows a get-ready countdown');
 select pg_temp.refused(
   format($q$select public.arena_start_room(%L::uuid, %L::uuid)$q$,
     'c0000000-0000-0000-0000-0000000000a1', :'room_id'),
@@ -178,6 +179,17 @@ select pg_temp.refused(
   format($q$select public.arena_join_room(%L::uuid, %L)$q$,
     'c0000000-0000-0000-0000-0000000000a3', :'room_code'),
   'already started', 'late joiners are refused after the game starts');
+select pg_temp.refused(
+  format($q$select public.arena_room_answer_key(%L::uuid, %L::uuid, null)$q$,
+    'c0000000-0000-0000-0000-0000000000a2', :'room_id'),
+  'unavailable', 'no answer key is handed out during the countdown');
+
+-- Simulate the five-second countdown ending.
+reset role;
+select set_config('request.jwt.claim.sub', '', false);
+update public.arena_rooms set starts_at = now() - interval '1 second'
+  where id = :'room_id'::uuid;
+set role service_role;
 
 -- The guest's state contains the live question but no answer key. The
 -- question RPC is the same.
@@ -185,7 +197,8 @@ select public.arena_get_room(
   'c0000000-0000-0000-0000-0000000000a2', :'room_id'::uuid) as guest_state \gset
 select (:'guest_state'::jsonb->'question'->>'id') as live_qid \gset
 select pg_temp.expect(
-  (:'guest_state'::jsonb->'question'->>'id') is not null
+  (:'guest_state'::jsonb->'room'->>'current_index')::int = 1
+  and (:'guest_state'::jsonb->'question'->>'id') is not null
   and (:'guest_state'::jsonb->'question'->>'position') = '1'
   and not ((:'guest_state'::jsonb->'question') ? 'answer')
   and not ((:'guest_state'::jsonb->'question') ? 'alt_answers')
@@ -285,6 +298,9 @@ update public.arena_rooms
       question_deadline = now() - interval '2 seconds',
       expires_at = now() + interval '10 minutes'
   where id = :'room_id'::uuid;
+update public.arena_room_answers
+  set answered_at = now() - interval '10 seconds'
+  where room_id = :'room_id'::uuid and position = 1;
 set role service_role;
 select public.arena_get_room(
   'c0000000-0000-0000-0000-0000000000a1', :'room_id'::uuid) as second_state \gset
@@ -380,7 +396,22 @@ select public.arena_join_room(
   'c0000000-0000-0000-0000-0000000000a2', :'end_code') as end_joined \gset
 select public.arena_start_room(
   'c0000000-0000-0000-0000-0000000000a1', :'end_id'::uuid) as end_play \gset
-select (:'end_play'::jsonb->'question'->>'id') as end_qid \gset
+select pg_temp.expect(
+  (:'end_play'::jsonb->'room'->>'current_index')::int = 0
+  and (:'end_play'::jsonb->'question') = 'null'::jsonb,
+  'starting an end-reveal room also waits on the get-ready countdown');
+reset role;
+select set_config('request.jwt.claim.sub', '', false);
+update public.arena_rooms set starts_at = now() - interval '1 second'
+  where id = :'end_id'::uuid;
+set role service_role;
+select public.arena_get_room(
+  'c0000000-0000-0000-0000-0000000000a1', :'end_id'::uuid) as end_live \gset
+select pg_temp.expect(
+  (:'end_live'::jsonb->'room'->>'current_index')::int = 1
+  and (:'end_live'::jsonb->'question'->>'position') = '1',
+  'the question loads after the end-reveal countdown ends');
+select (:'end_live'::jsonb->'question'->>'id') as end_qid \gset
 select public.arena_room_answer_key(
   'c0000000-0000-0000-0000-0000000000a2', :'end_id'::uuid, null) as end_key \gset
 select public.arena_answer_room_question(
@@ -409,6 +440,21 @@ update public.arena_rooms
       question_deadline = now() - interval '2 seconds',
       expires_at = now() + interval '10 minutes'
   where id = :'end_id'::uuid;
+set role service_role;
+-- The timer ran out, but the guest's revealed answer stays visible until
+-- five seconds after that late submission.
+select public.arena_get_room(
+  'c0000000-0000-0000-0000-0000000000a2', :'end_id'::uuid) as end_held \gset
+select pg_temp.expect(
+  (:'end_held'::jsonb->'room'->>'status') = 'playing'
+  and (:'end_held'::jsonb->'room'->>'current_index')::int = 1
+  and (:'end_held'::jsonb->'your_answer'->>'submitted')::boolean is true,
+  'a late answer still holds the question for five seconds after the deadline');
+reset role;
+select set_config('request.jwt.claim.sub', '', false);
+update public.arena_room_answers
+  set answered_at = now() - interval '10 seconds'
+  where room_id = :'end_id'::uuid;
 set role service_role;
 select public.arena_get_room(
   'c0000000-0000-0000-0000-0000000000a2', :'end_id'::uuid) as end_finished \gset
