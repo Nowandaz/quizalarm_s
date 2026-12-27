@@ -45,6 +45,7 @@ run supabase/migrations/0028_arena.sql
 run supabase/migrations/0029_arena_squads.sql
 run supabase/migrations/0030_arena_live_rooms.sql
 run supabase/migrations/0031_arena_upgrade.sql
+run supabase/migrations/0032_arena_chat_and_names.sql
 $PSQL -q -d "$DB" -c "grant all on all tables in schema public to service_role;
                       grant usage, select on all sequences in schema public to service_role, authenticated;"
 if [ -f supabase/seed.sql ]; then

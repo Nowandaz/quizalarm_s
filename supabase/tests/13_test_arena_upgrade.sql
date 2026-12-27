@@ -87,15 +87,15 @@ select pg_temp.expect(
        where id = 'e0000000-0000-0000-0000-0000000000a2'),
   'a user can claim a username and it is stored trimmed');
 
--- Display-name fallback stays Learner, not the username.
+-- Display names show first, then usernames, then the original Learner fallback.
 reset role;
 update public.profiles set display_name = ''
   where id = 'e0000000-0000-0000-0000-0000000000a5';
 set role service_role;
 select pg_temp.expect(
-  public.arena_display_name('e0000000-0000-0000-0000-0000000000a5') = 'Learner'
+  public.arena_display_name('e0000000-0000-0000-0000-0000000000a5') = 'Extra_5'
   and public.arena_display_name('e0000000-0000-0000-0000-0000000000a1') = 'Host One',
-  'display names still show first and fall back to Learner');
+  'display names show first and fall back to usernames');
 
 -- Settings and admin account listing.
 select pg_temp.expect(
@@ -360,7 +360,8 @@ select pg_temp.expect(
   (:'msg1'::jsonb->'message'->>'body') = 'Anyone revising tonight?'
   and (:'msg1'::jsonb->'message'->>'display_name') = 'Guest Two'
   and (:'msg1'::jsonb->'message'->>'is_you')::boolean is true
-  and (:'msg1'::jsonb->'message'->>'can_delete')::boolean is false,
+  and (:'msg1'::jsonb->'message'->>'can_delete')::boolean is true
+  and (:'msg1'::jsonb->'message'->>'can_edit')::boolean is true,
   'a member sends plain text and gets the stored message back');
 select public.arena_send_squad_message(
   'e0000000-0000-0000-0000-0000000000a2', :'sid'::uuid,
@@ -368,6 +369,7 @@ select public.arena_send_squad_message(
 select public.arena_send_squad_message(
   'e0000000-0000-0000-0000-0000000000a1', :'sid'::uuid,
   'Owner message') as msg_owner \gset
+select (:'msg_owner'::jsonb->'message'->>'id') as mowner \gset
 select public.arena_list_squad_messages(
   'e0000000-0000-0000-0000-0000000000a1', :'sid'::uuid, null, 50) as chat_owner \gset
 select pg_temp.expect(
@@ -382,17 +384,26 @@ select pg_temp.expect(
     where (m->>'can_delete')::boolean is not true),
   'chat lists all messages and marks the owner as able to delete');
 select pg_temp.expect(
-  not exists (
+  exists (
     select 1 from jsonb_array_elements(
       public.arena_list_squad_messages(
         'e0000000-0000-0000-0000-0000000000a2', :'sid'::uuid, null, 50)
       ->'messages') m
-    where (m->>'can_delete')::boolean),
-  'a regular member cannot delete chat messages');
+    where m->>'body' = 'Anyone revising tonight?'
+      and (m->>'can_delete')::boolean
+      and (m->>'can_edit')::boolean)
+  and not exists (
+    select 1 from jsonb_array_elements(
+      public.arena_list_squad_messages(
+        'e0000000-0000-0000-0000-0000000000a2', :'sid'::uuid, null, 50)
+      ->'messages') m
+    where m->>'body' = 'Owner message'
+      and ((m->>'can_delete')::boolean or (m->>'can_edit')::boolean)),
+  'a regular member can delete or edit only their own chat messages');
 
 select pg_temp.refused(
   format($q$select public.arena_delete_squad_message(%L::uuid, %L::uuid)$q$,
-    'e0000000-0000-0000-0000-0000000000a2', :'mid1'),
+    'e0000000-0000-0000-0000-0000000000a2', :'mowner'),
   'Only the squad owner', 'a member cannot delete another member''s chat message');
 select pg_temp.expect(
   (public.arena_delete_squad_message(

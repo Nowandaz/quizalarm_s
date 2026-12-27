@@ -21,8 +21,9 @@
     POST /v1/arena/squads/{id}/leave              leave (hands over ownership)
     POST /v1/arena/squads/{id}/members/{user}/remove  owner/admin: remove member
     GET  /v1/arena/squads/{id}/messages           member-only squad chat
-    POST /v1/arena/squads/{id}/messages           send a plain-text message
-    DELETE /v1/arena/squads/{id}/messages/{msg}   owner/admin: delete a message
+    POST /v1/arena/squads/{id}/messages           send a plain-text message (optional reply)
+    PATCH /v1/arena/squads/{id}/messages/{msg}    author: edit a message
+    DELETE /v1/arena/squads/{id}/messages/{msg}   author/owner/admin: delete a message
     GET  /v1/arena/squads/{id}/board              week / month / all-time
     GET  /v1/arena/squads/{id}/challenges         open + pending proposals
     POST /v1/arena/squads/{id}/challenges         propose or (owner) post one
@@ -91,6 +92,11 @@ class UsernameRequest(BaseModel):
 
 
 class SquadMessageCreate(BaseModel):
+    body: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
+    reply_to: UUID | None = None
+
+
+class SquadMessageEdit(BaseModel):
     body: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
 
 
@@ -643,8 +649,22 @@ def build_router(caller) -> APIRouter:
                                  user: User = caller):
         store = request.app.state.store
         result = await _call(store, "arena_send_squad_message",
-                             actor=user.id, squad_id=str(squad_id), body=body.body)
+                             actor=user.id, squad_id=str(squad_id), body=body.body,
+                             reply_to=str(body.reply_to) if body.reply_to else None)
         _hint(background_tasks, store, "squad_message_sent",
+              _squad_channel(str(squad_id)))
+        return result
+
+    @router.patch("/squads/{squad_id}/messages/{message_id}")
+    async def edit_squad_message(squad_id: UUID, message_id: UUID,
+                                 body: SquadMessageEdit, request: Request,
+                                 background_tasks: BackgroundTasks,
+                                 user: User = caller):
+        store = request.app.state.store
+        result = await _call(store, "arena_edit_squad_message",
+                             actor=user.id, message_id=str(message_id),
+                             new_body=body.body)
+        _hint(background_tasks, store, "squad_message_edited",
               _squad_channel(str(squad_id)))
         return result
 
