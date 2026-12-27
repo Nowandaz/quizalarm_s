@@ -47,31 +47,31 @@ insert into public.questions (id, topic_id, type, text, options, answer, alt_ans
 
 -- ----------------------------------------------------------- create rules
 select pg_temp.refused(
-  format($q$select public.arena_create_room(%L::uuid, array['lr-guest'], null, 1, 30, 'each')$q$,
+  format($q$select public.arena_create_room(%L::uuid, array['lr-guest'], null, 1, 30, 'each', 'Test room')$q$,
     'c0000000-0000-0000-0000-0000000000a2'),
   'paid plan', 'a free account cannot host a live room');
 select pg_temp.refused(
-  format($q$select public.arena_create_room(%L::uuid, array['lr-guest'], null, 0, 30, 'each')$q$,
+  format($q$select public.arena_create_room(%L::uuid, array['lr-guest'], null, 0, 30, 'each', 'Test room')$q$,
     'c0000000-0000-0000-0000-0000000000a1'),
   '', 'a room needs at least one question');
 select pg_temp.refused(
-  format($q$select public.arena_create_room(%L::uuid, array['lr-guest'], null, 2, 1, 'each')$q$,
+  format($q$select public.arena_create_room(%L::uuid, array['lr-guest'], null, 2, 1, 'each', 'Test room')$q$,
     'c0000000-0000-0000-0000-0000000000a1'),
   'seconds per question', 'seconds per question follow the server range');
 select pg_temp.refused(
-  format($q$select public.arena_create_room(%L::uuid, array['lr-guest'], null, 1, 30, 'later')$q$,
+  format($q$select public.arena_create_room(%L::uuid, array['lr-guest'], null, 1, 30, 'later', 'Test room')$q$,
     'c0000000-0000-0000-0000-0000000000a1'),
   'reveal', 'only each or end reveal modes are accepted');
 select pg_temp.refused(
-  format($q$select public.arena_create_room(%L::uuid, null, null, 1, 30, 'each')$q$,
+  format($q$select public.arena_create_room(%L::uuid, null, null, 1, 30, 'each', 'Test room')$q$,
     'c0000000-0000-0000-0000-0000000000a1'),
   'at least one topic', 'a room needs chosen topics or units');
 select pg_temp.refused(
-  format($q$select public.arena_create_room(%L::uuid, array['no-such-topic'], null, 1, 30, 'each')$q$,
+  format($q$select public.arena_create_room(%L::uuid, array['no-such-topic'], null, 1, 30, 'each', 'Test room')$q$,
     'c0000000-0000-0000-0000-0000000000a1'),
   'not available', 'unknown topics are refused');
 select pg_temp.refused(
-  format($q$select public.arena_create_room(%L::uuid, null, null, 4, 30, 'each')$q$,
+  format($q$select public.arena_create_room(%L::uuid, null, null, 4, 30, 'each', 'Test room')$q$,
     'c0000000-0000-0000-0000-0000000000a1'),
   '', 'the room limit comes after choosing topics');
 
@@ -80,7 +80,7 @@ select pg_temp.refused(
 select public.arena_create_room(
   'c0000000-0000-0000-0000-0000000000a1',
   array['lr-guest'], array['lr-unit'], 3, 30, 'each'
-) as room \gset
+, 'Test room') as room \gset
 select (:'room'::jsonb->'room'->>'id') as room_id,
        (:'room'::jsonb->'room'->>'code') as room_code \gset
 select pg_temp.expect(
@@ -146,13 +146,13 @@ reset role;
 select set_config('request.jwt.claim.sub', '', false);
 update public.app_config set value = '1' where key = 'arena_max_live_rooms';
 select pg_temp.refused(
-  format($q$select public.arena_create_room(%L::uuid, array['lr-guest'], null, 1, 30, 'each')$q$,
+  format($q$select public.arena_create_room(%L::uuid, array['lr-guest'], null, 1, 30, 'each', 'Test room')$q$,
     'c0000000-0000-0000-0000-0000000000a1'),
   'too many live rooms', 'the live-room budget follows arena_max_live_rooms');
 update public.app_config set value = '15' where key = 'arena_max_live_rooms';
 update public.app_config set value = '1' where key = 'arena_max_questions';
 select pg_temp.refused(
-  format($q$select public.arena_create_room(%L::uuid, array['lr-guest'], null, 2, 30, 'each')$q$,
+  format($q$select public.arena_create_room(%L::uuid, array['lr-guest'], null, 2, 30, 'each', 'Test room')$q$,
     'c0000000-0000-0000-0000-0000000000a1'),
   'between 1 and 1', 'the question cap follows arena_max_questions');
 update public.app_config set value = '20' where key = 'arena_max_questions';
@@ -281,6 +281,8 @@ reset role;
 select set_config('request.jwt.claim.sub', '', false);
 update public.arena_rooms
   set started_at = now() - interval '35 seconds',
+      question_started_at = now() - interval '32 seconds',
+      question_deadline = now() - interval '2 seconds',
       expires_at = now() + interval '10 minutes'
   where id = :'room_id'::uuid;
 set role service_role;
@@ -307,13 +309,16 @@ select public.arena_answer_room_question(
   'd1000000-0000-0000-0000-000000000003') as a2 \gset
 select pg_temp.expect(
   (:'a2'::jsonb->'answer'->>'correct')::boolean is true
-  and (:'a2'::jsonb->'answer'->>'points')::int between 1400 and 1420,
+  and (:'a2'::jsonb->'answer'->>'points')::int between 1450 and 1500,
   'the second question is marked and timed in the same way');
 
 reset role;
 select set_config('request.jwt.claim.sub', '', false);
 update public.arena_rooms
-  set started_at = now() - interval '100 seconds',
+  set current_index = 3,
+      started_at = now() - interval '100 seconds',
+      question_started_at = now() - interval '32 seconds',
+      question_deadline = now() - interval '2 seconds',
       expires_at = now() + interval '10 minutes'
   where id = :'room_id'::uuid;
 set role service_role;
@@ -368,7 +373,7 @@ select pg_temp.expect(
 select public.arena_create_room(
   'c0000000-0000-0000-0000-0000000000a1',
   array['lr-guest'], null, 1, 30, 'end'
-) as end_room \gset
+, 'Test room') as end_room \gset
 select (:'end_room'::jsonb->'room'->>'id') as end_id,
        (:'end_room'::jsonb->'room'->>'code') as end_code \gset
 select public.arena_join_room(
@@ -400,6 +405,8 @@ reset role;
 select set_config('request.jwt.claim.sub', '', false);
 update public.arena_rooms
   set started_at = now() - interval '100 seconds',
+      question_started_at = now() - interval '32 seconds',
+      question_deadline = now() - interval '2 seconds',
       expires_at = now() + interval '10 minutes'
   where id = :'end_id'::uuid;
 set role service_role;
@@ -415,7 +422,7 @@ select pg_temp.expect(
 select public.arena_create_room(
   'c0000000-0000-0000-0000-0000000000a1',
   array['lr-guest'], null, 1, 30, 'each'
-) as leave_room \gset
+, 'Test room') as leave_room \gset
 select (:'leave_room'::jsonb->'room'->>'id') as leave_id,
        (:'leave_room'::jsonb->'room'->>'code') as leave_code \gset
 select public.arena_join_room(
@@ -469,7 +476,7 @@ select pg_temp.expect(
 select public.arena_create_room(
   'c0000000-0000-0000-0000-0000000000a1',
   array['lr-guest'], null, 1, 30, 'each'
-) as old_room \gset
+, 'Test room') as old_room \gset
 select (:'old_room'::jsonb->'room'->>'id') as old_id,
        (:'old_room'::jsonb->'room'->>'code') as old_code \gset
 reset role;
@@ -505,7 +512,7 @@ set role authenticated;
 select pg_temp.refused(
   $$select public.arena_create_room(
       'c0000000-0000-0000-0000-0000000000a1'::uuid, array['lr-guest'], null,
-      1, 30, 'each')$$,
+      1, 30, 'each', 'Test room')$$,
   'permission denied', 'a signed-in app user cannot create a room directly');
 select pg_temp.refused(
   $$select public.arena_room_state('c0000000-0000-0000-0000-0000000000a1'::uuid,

@@ -97,50 +97,72 @@ Design choices:
 
 Payments are described in [PAYMENTS.md](PAYMENTS.md).
 
-## Arena (Arena tab: Challenge + Squads)
+## Arena (bottom-nav tab: Challenge + Squads)
 
-Arena adds one bottom-navigation tab with two inner tabs:
+Arena is the third bottom-navigation tab (Alarms, Banks, Arena, Reports),
+with two inner tabs:
 
-- **Challenge**: paid hosts open live multiplayer rooms; anyone can join
-  by code and play every question (including premium-unit questions).
+- **Challenge**: paid hosts open named live multiplayer rooms; anyone can
+  join by code or share link and play every question (including
+  premium-unit questions). Finished rooms can be reviewed and the host can
+  start a rematch in the same room/code.
 - **Squads**: persistent asynchronous friend groups with invite codes,
-  ranked study boards and member-proposed challenges.
+  share links, ranked study boards, member-proposed challenges, member
+  removal and member-only chat. Reports has an Arena history tab for both
+  room and challenge attempts.
+
+Accounts have unique, case-insensitive usernames (3-20 letters, digits or
+underscores): new users choose one at sign-up, existing accounts are
+prompted on first Arena entry, and it is shown and editable in Settings
+and visible in admin Accounts. Display names still come first (falling
+back to `Learner`); usernames are handles shown alongside them.
 
 ### Database and access
 
-- Migrations `0028_arena.sql`, `0029_arena_squads.sql` and
-  `0030_arena_live_rooms.sql` add the Arena tables: rooms (`arena_rooms`,
-  questions, players, answers), squads (`squads`, members, challenges,
-  topics, questions, plays, play answers, notices), blocks and reports.
+- Migrations `0028_arena.sql`, `0029_arena_squads.sql`,
+  `0030_arena_live_rooms.sql` and `0031_arena_upgrade.sql` add the Arena
+  tables: rooms (`arena_rooms`, questions, players, answers), squads
+  (`squads`, members, challenges, topics, questions, plays, play answers,
+  notices, messages), blocks and reports. `0031` adds usernames on
+  profiles, room names and rematch/review/history RPCs, squad member
+  removal, and member-only squad chat.
 - **All Arena tables have RLS enabled and no client policies.** Every read
   and write goes through the API server's `service_role` key. The SQL
-  functions in `0029`/`0030` take the acting account id explicitly and do
+  functions in `0028`-`0031` take the acting account id explicitly and do
   each operation in one transaction (create/join/leave, handover, approve,
-  start/answer/finish, notices, blocks, reports; live-room create, join,
-  start, answer, leave and deterministic timeline sync). `anon`/`authenticated`
-  cannot execute them or read the tables.
+  start/answer/finish, notices, blocks, reports, chat send/delete/member
+  removal; live-room create with a 1-60 character name, join, start with
+  at least two active players, answer/timeline sync, leave, rematch,
+  review and history). `anon`/`authenticated` cannot execute them or read
+  the tables.
 - Answers are marked by the server, not trusted from a phone: the API
   fetches the key through the service-only RPC, grades locally
   (`arena.py`), and sends only the boolean verdict to the database. The
   database measures elapsed time and computes points.
 - Only `display_name` is shown. Email addresses, plans and raw answers are
-  never returned in Arena payloads. Members can report/block others; admins
-  review reports in the Soma admin site's **Arena reports** page (open/all
-  filter, Resolve, Dismiss, Reopen) using `admin_list_reports()` /
-  `admin_resolve_report()`; the page shows display names, never emails.
+  never returned in Arena payloads. Usernames are unique handles exposed
+  where Arena identities are shown, while display names remain the primary
+  label. Members can report/block others; admins review reports in the
+  Soma admin site's **Arena reports** page (open/all filter, Resolve,
+  Dismiss, Reopen) using `admin_list_reports()` / `admin_resolve_report()`;
+  the page shows display names, never emails.
 
 ### Scoring and limits (all from `app_config`, not hard-coded in the app)
 
 - Live room: `1000 + round(500 × max(0, 1 − elapsed_ms / (seconds × 1000)))`
-  per correct answer; wrong/unanswered = 0. One-second network grace.
+  per correct answer; wrong/unanswered = 0. One-second network grace. A
+  question advances immediately once every active player has answered, or
+  at its deadline; the next question gets a fresh full deadline.
 - Async squad challenge: `1000` per correct answer, elapsed measured by the
   server while the question is open.
 - Ties share rank (`rank()`, e.g. 1, 1, 3); rows are ordered by score, then
   time, then display name. `squad_min_answers` hides accuracy/average speed
   until enough answers exist.
-- Defaults: 10 players per room, 15 live rooms at once, 30-minute lobby and
-  post-game retention, 20 questions max, 5–120 seconds/question, 30 squad
-  members, 10 minimum answers, timezone `Africa/Nairobi`.
+- Defaults: 10 players per room, 15 live rooms at once, 30-minute lobby,
+  24-hour finished-room expiry window, 20 questions max, 5–120
+  seconds/question, 30 squad members, 10 minimum answers, timezone
+  `Africa/Nairobi`. The admin Settings > Arena tab edits the app-wide
+  question cap and finished-room window from `app_config`.
 - A room takes 6-character codes from `ACDEFHJKMNPRTUVWXY34679`.
 
 ### Premium and play rules
@@ -152,11 +174,18 @@ Arena adds one bottom-navigation tab with two inner tabs:
   a running plan with `premium_units`; a posted premium challenge remains
   playable until its deadline if the plan later ends, but no new premium
   challenge can be posted.
-- Members propose challenges; only the owner can approve/reject, and the
-  owner can post directly. Notices are in-app only (no push). Leaving a
-  squad removes that member's challenge results and notices; when the owner
-  leaves, ownership passes to the earliest remaining member; the last member
-  leaving deletes the squad. Deleting an account does the same handover.
+- Members propose challenges under the Challenges tab; only the owner can
+  approve/reject, and the owner can post directly. Notices are in-app only
+  (no push). Leaving a squad removes that member's challenge results,
+  notices and chat messages; when the owner leaves, ownership passes to the
+  earliest remaining member; the last member leaving deletes the squad.
+  Deleting an account does the same handover.
+- The owner or an app admin can remove a non-owner member from the Members
+  tab; their challenge plays, notices and chat messages in that squad are
+  removed too. Squad chat is plain text up to 1000 characters, stored in
+  `squad_messages`, member-only to read/send, and the owner or an app admin
+  can delete messages. Realtime carries refresh hints only; screens poll as
+  a fallback.
 
 ### Anti-leakage
 
@@ -200,8 +229,9 @@ Arena adds one bottom-navigation tab with two inner tabs:
 ### Edge-case designs
 
 - **Room expiry:** a lobby expires after `arena_lobby_minutes` (30); a live
-  game hard-stops at `expires_at`; finished rooms survive for
-  `arena_retention_minutes` (30) and then `arena_cleanup()` deletes them.
+  game hard-stops at `expires_at`; finished/cancelled/expired rooms survive
+  for `arena_finished_room_hours` (24 by default) and then are refused by
+  the RPCs and deleted by `arena_cleanup()`.
 - **Host leaving:** the host can end/cancel the room; a room never runs
   without a live host process. Finished results remain readable until
   retention cleanup.
@@ -227,19 +257,30 @@ Arena adds one bottom-navigation tab with two inner tabs:
   premium challenge keeps working until its deadline. Live rooms check
   `account_is_paid()` on every create call.
 - **Squad ownership:** deleting or leaving the owner hands ownership to the
-  earliest remaining member; an empty squad is removed.
+  earliest remaining member; an empty squad is removed. The owner cannot
+  be removed by member removal.
+- **Share links:** the public `admin/join.html` page on Render shows the
+  room or squad code and opens `brainwake://room/CODE` or
+  `brainwake://squad/CODE`, which the Android app routes into joining and
+  opening that room/squad after sign-in.
 
 ### Screens and status
 
 - Flutter screens (`quiz_alarm/lib/screens/tabs/arena_tab.dart` and
   `lib/screens/arena/`): Arena bottom-nav tab with **Challenge** (status
-  gating, host setup using local bank topic/unit metadata only, join by
-  6-character code, lobby, live question with server-synced countdown and
-  reveal-each/end handling, leaderboard, leave) and **Squads**
-  (list/create/join, invite code, members, owner approval/reject, propose
-  or post challenge, week/month/all-time board with "you" row, squad
-  challenge play with one-question-at-a-time delivery, notices, blocks,
-  report and block actions). The client subscribes to private Realtime
+  gating, host setup with room name and local bank topic/unit metadata
+  only, join by 6-character code, lobby with share link and 2-player start
+  guard, live question with server-synced countdown, immediate advance when
+  all active players answer, reveal-each/end handling, leaderboard, review
+  answers, host rematch and leave) and **Squads** (overflow menu with
+  create/join/notices/blocked, list/create/join, invite code and share
+  link, tabs for Members/Challenges/Leaderboard/Chat, owner approval/reject
+  and challenge posting under Challenges, owner/admin member removal,
+  week/month/all-time board with "you" row, squad challenge play with
+  one-question-at-a-time delivery and answer review, chat send/delete,
+  notices, blocks, report and block actions). Reports has Progress/Arena
+  tabs with Arena history and full room/challenge review. Deep links open
+  rooms/squads from share pages. The client subscribes to private Realtime
   hints and also polls as a fallback.
 - Arena questions live only in screen state; `ArenaClient` never writes to
   `QuestionRepository` or SQLite. Tests cover this exclusion.
@@ -248,8 +289,8 @@ Arena adds one bottom-navigation tab with two inner tabs:
   endpoints, Flutter `ArenaClient`/`ArenaRealtime`, Arena UI widget flows,
   and local-bank exclusion.
 - Verified against the live Supabase project with
-  `tools/arena_live_e2e.py` (56 checks, disposable accounts cleaned up
-  afterwards): password sign-in/JWTs, app_config status and plan gating,
+  `tools/arena_live_e2e.py` (56 checks at the time, disposable accounts
+  cleaned up afterwards): password sign-in/JWTs, app_config status and plan gating,
   live room create/join/start/timed answers/scoring/ranking/reveal-end/
   leave/cancel, squads/join/blocks/boards/proposals/approval/rejection/
   notices/async challenge play/premium plan lapse/expiry/handover,

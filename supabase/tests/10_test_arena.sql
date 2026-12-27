@@ -506,13 +506,18 @@ insert into public.arena_room_answers
 values
   ('b0000000-0000-0000-0000-0000000000a1', 'a0000000-0000-0000-0000-0000000000f4',
    1, 'arena-qp1', gen_random_uuid(), 'A', true);
+select pg_temp.expect(
+  (select current_index = 2 and status = 'playing'
+     from public.arena_rooms
+     where id = 'b0000000-0000-0000-0000-0000000000a1'),
+  'when every active player has answered, the next question starts straight away');
 select pg_temp.refused(
   $sql$insert into public.arena_room_answers
       (room_id, user_id, position, question_id, client_answer_id, answer, correct)
     values ('b0000000-0000-0000-0000-0000000000a1',
-      'a0000000-0000-0000-0000-0000000000f1', 2, 'arena-qp2',
+      'a0000000-0000-0000-0000-0000000000f1', 1, 'arena-qp1',
       gen_random_uuid(), 'A', true)$sql$,
-  'not live', 'answering a question that is not the live one is refused');
+  'not live', 'answering a question that is no longer the live one is refused');
 
 -- ------------------------------------------- async play, timing and scoring
 select pg_temp.act_as(null, 'service_role');
@@ -639,10 +644,10 @@ insert into public.arena_rooms
 values
   ('b0000000-0000-0000-0000-0000000000a3', 'ACDF39',
    'a0000000-0000-0000-0000-0000000000f2', 1, 30, 'finished',
-   now() - interval '90 minutes', now() - interval '2 hours', now() - interval '2 hours'),
+   now() - interval '25 hours', now() - interval '26 hours', now() - interval '25 hours'),
   ('b0000000-0000-0000-0000-0000000000a4', 'ACDF43',
    'a0000000-0000-0000-0000-0000000000f2', 1, 30, 'playing',
-   now() - interval '2 hours', now() - interval '3 hours', null);
+   now() - interval '25 hours', now() - interval '26 hours', null);
 insert into public.squad_challenges
   (id, squad_id, proposed_by, status, question_count, deadline, uses_premium)
 values

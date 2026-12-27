@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <link rel="icon" href="brand/favicon.png">
+  <title>Join on BrainWake</title>
+  <style>
+    :root { --bg: #f7f6f2; --card: #ffffff; --ink: #1c1b22; --muted: #5d5b68; --line: #e4e2da; --accent: #1f4fd1; --on: #ffffff; }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg: #0b0c10; --card: #15171d; --ink: #f1f0f5; --muted: #a9a7b6; --line: #2a2c36; --accent: #8ab4f8; --on: #0b0c10; }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: var(--bg); color: var(--ink);
+      font: 17px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; text-align: center; }
+    main { padding: 28px 18px; width: 100%; max-width: 440px; }
+    img { display: block; margin: 0 auto; }
+    h1 { font-size: 26px; line-height: 1.2; margin: 14px 0 8px; text-wrap: balance; }
+    p { color: var(--muted); margin: 0 0 20px; }
+    .card { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 26px 22px; }
+    .code { margin: 18px 0; padding: 14px 16px; border: 1px dashed var(--line); border-radius: 13px;
+      font: 700 30px/1.2 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; letter-spacing: 4px; }
+    a.button, button { display: block; width: 100%; padding: 15px 18px; border-radius: 13px; border: 0; font: inherit; font-weight: 700;
+      background: var(--accent); color: var(--on); text-decoration: none; cursor: pointer; }
+    button.plain { background: none; color: var(--accent); font-weight: 600; margin-top: 10px; padding: 10px; }
+    .small { font-size: 14px; margin: 16px 0 0; }
+  </style>
+</head>
+<body>
+<main>
+  <img src="brand/mark.png" alt="" width="96" height="96">
+  <div class="card" id="box"><p>One moment...</p></div>
+</main>
+<script>
+// Share landing page for a live Arena room (?room=CODE) or a squad
+// (?squad=CODE). The app handles the code; this page only shows it and
+// opens the right screen through a deep link.
+(function () {
+  var params = new URLSearchParams(location.search);
+  var room = (params.get('room') || '').trim().toUpperCase();
+  var squad = (params.get('squad') || '').trim().toUpperCase();
+  var box = document.getElementById('box');
+
+  function el(tag, cls, text) {
+    var x = document.createElement(tag);
+    if (cls) x.className = cls;
+    if (text !== undefined) x.textContent = text;
+    return x;
+  }
+  function show(title, text, more) {
+    box.innerHTML = '';
+    box.appendChild(el('h1', '', title));
+    if (text) box.appendChild(el('p', '', text));
+    (more || []).forEach(function (node) { box.appendChild(node); });
+  }
+
+  var kind = room ? 'room' : (squad ? 'squad' : '');
+  var code = room || squad;
+  if (!kind || !/^[A-Z0-9]{4,12}$/.test(code)) {
+    show('This invite link is not complete',
+      'Open the link you were sent again, or enter the room or squad code in the BrainWake app.');
+    return;
+  }
+
+  var label = kind === 'room' ? 'Join a live room' : 'Join a squad';
+  var help = kind === 'room'
+    ? 'Race to answer the same questions in real time with everyone in the room.'
+    : 'Team up for squad challenges, a shared leaderboard and chat.';
+  var link = el('a', 'button', 'Open in BrainWake');
+  link.href = 'brainwake://' + kind + '/' + code;
+  var copy = el('button', 'plain', 'Copy invite link');
+  copy.onclick = function () {
+    var url = location.href;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(url).then(function () {
+        copy.textContent = 'Link copied';
+      }, function () { copy.textContent = 'Copy failed - copy the address bar'; });
+    } else {
+      copy.textContent = 'Copy the address bar link';
+    }
+  };
+  var note = el('p', 'small',
+    'If the button does nothing, open BrainWake and enter this code in ' +
+    (kind === 'room' ? 'Arena.' : 'Squads.'));
+  show(label, help, [el('div', 'code', code), link, copy, note]);
+})();
+</script>
+</body>
+</html>

@@ -32,9 +32,12 @@ class ArenaWorld(World):
         super().__init__()
         self.tokens = {"good": U1, "rich": U2, "other": U3}
         self.profiles = {
-            U1: {"plan": "free", "plan_expires_at": None, "tier": "", "display_name": "Ama"},
-            U2: {"plan": "premium", "plan_expires_at": None, "tier": "pro", "display_name": "Bora"},
-            U3: {"plan": "free", "plan_expires_at": None, "tier": "", "display_name": "Kofi"},
+            U1: {"plan": "free", "plan_expires_at": None, "tier": "", "display_name": "Ama",
+                 "username": "ama_1", "role": ""},
+            U2: {"plan": "premium", "plan_expires_at": None, "tier": "pro", "display_name": "Bora",
+                 "username": "bora_2", "role": ""},
+            U3: {"plan": "free", "plan_expires_at": None, "tier": "", "display_name": "Kofi",
+                 "username": None, "role": ""},
         }
         self.squads: dict[str, dict] = {}
         self.members: dict[str, dict[str, str]] = {}
@@ -46,6 +49,7 @@ class ArenaWorld(World):
         self.reports: list[dict] = []
         self.rooms: dict[str, dict] = {}
         self.room_answers: dict[tuple[str, str], list[dict]] = {}
+        self.messages: list[dict] = []
         self.next_room_code = 0
         self.rpc_calls: list[tuple[str, dict]] = []
         self.broadcasts: list[dict] = []
@@ -86,7 +90,9 @@ class ArenaWorld(World):
             "squad": {
                 "id": squad_id, "name": s["name"], "owner_id": s["owner_id"],
                 "owner_name": self.name(s["owner_id"]), "invite_code": s["invite_code"],
+                "share_url": f"https://brainoclock.onrender.com/join.html?squad={s['invite_code']}",
                 "ranking_stats": s["ranking_stats"], "is_owner": s["owner_id"] == viewer,
+                "is_admin": self.profiles[viewer].get("role") == "admin",
                 "your_role": members[viewer], "member_count": len(members),
                 "created_at": s["created_at"], "updated_at": s["updated_at"],
             },
@@ -172,7 +178,9 @@ class ArenaWorld(World):
             results.sort(key=lambda x: (-x["score"], x["total_time_ms"],
                                         x["display_name"].lower(), x["user_id"]))
         room = {
-            "id": room_id, "code": r["code"], "host_id": r["host_id"],
+            "id": room_id, "code": r["code"], "name": r.get("name", "Arena room"),
+            "share_url": f"https://brainoclock.onrender.com/join.html?room={r['code']}",
+            "host_id": r["host_id"],
             "host_name": self.name(r["host_id"]), "status": r["status"],
             "question_count": r["question_count"],
             "seconds_per_question": r["seconds_per_question"],
@@ -216,6 +224,12 @@ class ArenaWorld(World):
                        "explanation": q["explanation"]},
         }
 
+    def message_json(self, m: dict, viewer: str, can_delete: bool) -> dict:
+        return {"id": m["id"], "squad_id": m["squad_id"], "user_id": m["user_id"],
+                "display_name": self.name(m["user_id"]),
+                "is_you": m["user_id"] == viewer, "body": m["body"],
+                "created_at": m["created_at"], "can_delete": can_delete}
+
     # --------------------------------------------------------------- rpcs
     def rpc(self, name: str, body: dict) -> httpx.Response:
         self.rpc_calls.append((name, body))
@@ -225,10 +239,62 @@ class ArenaWorld(World):
             units = paid and self.profiles[actor].get("tier") != "basic"
             return httpx.Response(200, json={
                 "can_host": paid, "premium_questions": units,
+                "username": self.profiles[actor].get("username"),
                 "room_max_players": 10, "max_live_rooms": 15, "lobby_minutes": 30,
-                "retention_minutes": 30, "max_questions": 20, "min_seconds": 5,
+                "retention_minutes": 30, "finished_room_hours": 24,
+                "max_questions": 20, "min_seconds": 5,
                 "max_seconds": 120, "squad_max_members": 30, "squad_min_answers": 10,
                 "timezone": "Africa/Nairobi", "code_alphabet": "ACDEFHJKMNPRTUVWXY34679"})
+
+        if name == "arena_set_username":
+            clean = (body.get("new_username") or "").strip()
+            import re
+            if not re.fullmatch(r"[A-Za-z0-9_]{3,20}", clean):
+                return self.fail("23514", "Username must be 3 to 20 letters, numbers or underscores.")
+            if any(u != actor and p.get("username") and p["username"].lower() == clean.lower()
+                   for u, p in self.profiles.items()):
+                return self.fail("23505", "That username is already taken.")
+            self.profiles[actor]["username"] = clean
+            return httpx.Response(200, json={"username": clean})
+
+        if name == "arena_history":
+            room_rows = []
+            for rid, r in self.rooms.items():
+                m = r["members"].get(actor)
+                if not m:
+                    continue
+                ended = r["status"] in ("finished", "cancelled", "expired")
+                room_rows.append({
+                    "kind": "room", "id": rid, "code": r["code"],
+                    "name": r.get("name", "Arena room"), "status": r["status"],
+                    "host_id": r["host_id"], "host_name": self.name(r["host_id"]),
+                    "question_count": r["question_count"],
+                    "seconds_per_question": r["seconds_per_question"],
+                    "player_count": sum(1 for x in r["members"].values() if x["left_at"] is None),
+                    "your_score": m["score"], "your_correct": m["correct_count"],
+                    "your_answered": m["answered_count"], "your_time_ms": m["total_time_ms"],
+                    "joined_at": "now", "left": m["left_at"] is not None,
+                    "created_at": r["created_at"], "started_at": r["started_at"],
+                    "finished_at": r["finished_at"], "can_review": ended})
+            challenge_rows = []
+            for (cid, uid), play in self.plays.items():
+                if uid != actor:
+                    continue
+                c = self.challenges[cid]
+                s = self.squads[c["squad_id"]]
+                challenge_rows.append({
+                    "kind": "challenge", "id": play["id"], "challenge_id": cid,
+                    "squad_id": c["squad_id"], "squad_name": s["name"],
+                    "status": play["status"], "challenge_status": c["status"],
+                    "question_count": c["question_count"], "score": play["score"],
+                    "correct_count": play["correct_count"],
+                    "answered_count": play["answered_count"],
+                    "total_time_ms": play["total_time_ms"],
+                    "started_at": play["started_at"], "finished_at": play["finished_at"],
+                    "deadline": c["deadline"],
+                    "can_review": play["status"] in ("finished", "expired")})
+            return httpx.Response(200, json={"rooms": room_rows,
+                                             "challenges": challenge_rows})
 
         if name == "arena_list_squads":
             rows = [self.squad_json(sid, actor)["squad"] for sid, m in self.members.items()
@@ -285,6 +351,8 @@ class ArenaWorld(World):
             self.members[sid].pop(actor)
             self.plays = {k: v for k, v in self.plays.items() if k[1] != actor}
             self.notices = [n for n in self.notices if n["user_id"] != actor]
+            self.messages = [m for m in self.messages
+                             if not (m["squad_id"] == sid and m["user_id"] == actor)]
             if self.squads[sid]["owner_id"] == actor:
                 if not self.members[sid]:
                     self.squads.pop(sid)
@@ -295,6 +363,71 @@ class ArenaWorld(World):
                 return httpx.Response(200, json={"left": True, "deleted": False,
                                                  "new_owner_id": nxt})
             return httpx.Response(200, json={"left": True, "deleted": False})
+
+        if name == "arena_list_squad_messages":
+            sid = body["squad_id"]
+            if sid not in self.squads:
+                return self.fail("P0002", "No such squad.")
+            if actor not in self.members.get(sid, {}):
+                return self.fail("42501", "You are not in this squad.")
+            can_delete = (self.squads[sid]["owner_id"] == actor
+                          or self.profiles[actor].get("role") == "admin")
+            rows = [self.message_json(m, actor, can_delete)
+                    for m in self.messages if m["squad_id"] == sid]
+            return httpx.Response(200, json={"messages": rows, "squad_id": sid})
+
+        if name == "arena_send_squad_message":
+            sid = body["squad_id"]
+            if sid not in self.squads:
+                return self.fail("P0002", "No such squad.")
+            if actor not in self.members.get(sid, {}):
+                return self.fail("42501", "You are not in this squad.")
+            text = (body.get("body") or "").strip()
+            if not text:
+                return self.fail("23514", "Type a message first.")
+            if len(text) > 1000:
+                return self.fail("23514", "Keep messages to 1000 characters.")
+            msg = {"id": str(uuid.uuid4()), "squad_id": sid, "user_id": actor,
+                   "body": text, "created_at": "now"}
+            self.messages.append(msg)
+            can_delete = (self.squads[sid]["owner_id"] == actor
+                          or self.profiles[actor].get("role") == "admin")
+            return httpx.Response(200, json={
+                "message": self.message_json(msg, actor, can_delete)})
+
+        if name == "arena_delete_squad_message":
+            msg = next((m for m in self.messages if m["id"] == body["message_id"]), None)
+            if msg is None:
+                return self.fail("P0002", "No such message.")
+            s = self.squads.get(msg["squad_id"])
+            if not s:
+                return self.fail("P0002", "No such squad.")
+            if s["owner_id"] != actor and self.profiles[actor].get("role") != "admin":
+                return self.fail("42501", "Only the squad owner can delete messages.")
+            self.messages.remove(msg)
+            return httpx.Response(200, json={"deleted": True, "id": msg["id"],
+                                             "squad_id": msg["squad_id"]})
+
+        if name == "arena_remove_squad_member":
+            sid = body["squad_id"]
+            if sid not in self.squads:
+                return self.fail("P0002", "No such squad.")
+            mid = body["member_id"]
+            if actor not in self.members.get(sid, {}) and self.profiles[actor].get("role") != "admin":
+                if self.squads[sid]["owner_id"] != actor:
+                    return self.fail("42501", "Only the squad owner can remove members.")
+            if mid not in self.members.get(sid, {}):
+                return self.fail("P0002", "That person is not in this squad.")
+            if self.squads[sid]["owner_id"] != actor and self.profiles[actor].get("role") != "admin":
+                return self.fail("42501", "Only the squad owner can remove members.")
+            if mid == self.squads[sid]["owner_id"]:
+                return self.fail("23514", "The owner cannot be removed.")
+            self.members[sid].pop(mid)
+            self.plays = {k: v for k, v in self.plays.items() if k[1] != mid}
+            self.notices = [n for n in self.notices if n["user_id"] != mid]
+            self.messages = [m for m in self.messages
+                             if not (m["squad_id"] == sid and m["user_id"] == mid)]
+            return httpx.Response(200, json={"removed": True, "user_id": mid})
 
         if name == "arena_squad_board":
             if actor not in self.members.get(body["squad_id"], {}):
@@ -493,6 +626,9 @@ class ArenaWorld(World):
         if name == "arena_create_room":
             if self.profiles[actor]["plan"] != "premium":
                 return self.fail("42501", "Live rooms need a paid plan.")
+            rname = (body.get("room_name") or "").strip()
+            if not 1 <= len(rname) <= 60:
+                return self.fail("23514", "Give your room a name of 1 to 60 characters.")
             if not body.get("topics") and not body.get("units"):
                 return self.fail("23514", "Choose at least one topic.")
             qc = body.get("question_count") or 0
@@ -509,7 +645,8 @@ class ArenaWorld(World):
             rid = str(uuid.uuid4())
             questions = [dict(q) for q in (QUESTIONS * 4)[:qc]]
             self.rooms[rid] = {
-                "id": rid, "code": code, "host_id": actor, "status": "lobby",
+                "id": rid, "code": code, "name": rname,
+                "host_id": actor, "status": "lobby",
                 "question_count": qc,
                 "seconds_per_question": body["seconds_per_question"],
                 "reveal_mode": body["reveal_mode"],
@@ -530,6 +667,8 @@ class ArenaWorld(World):
                 m = r["members"].get(actor)
                 if m and m["left_at"] is None:
                     rows.append({"id": rid, "code": r["code"],
+                                 "name": r.get("name", "Arena room"),
+                                 "share_url": f"https://brainoclock.onrender.com/join.html?room={r['code']}",
                                  "host_id": r["host_id"],
                                  "host_name": self.name(r["host_id"]),
                                  "status": r["status"],
@@ -594,6 +733,9 @@ class ArenaWorld(World):
                 return self.fail("55000", "This game has already started.")
             if room["status"] != "lobby":
                 return self.fail("23514", "This room has ended.")
+            active = sum(1 for x in room["members"].values() if x["left_at"] is None)
+            if active < 2:
+                return self.fail("23514", "At least 2 players are needed to start.")
             room["status"] = "playing"
             room["current_index"] = 1
             room["started_at"] = "2026-12-23T10:00:00+00:00"
@@ -688,6 +830,104 @@ class ArenaWorld(World):
             mine["left_at"] = "now"
             return httpx.Response(200, json={
                 "left": True, "room_ended": ended, "status": room["status"]})
+
+        if name == "arena_rematch_room":
+            rid = body["room"]
+            room = self.rooms.get(rid)
+            if room is None:
+                return self.fail("P0002", "No such room.")
+            if room["host_id"] != actor:
+                return self.fail("42501", "Only the host can start a rematch.")
+            if room["status"] != "finished":
+                return self.fail("23514", "Finish the game before starting a rematch.")
+            if self.profiles[actor]["plan"] != "premium":
+                return self.fail("42501", "Live rooms need a paid plan.")
+            active = sum(1 for x in room["members"].values() if x["left_at"] is None)
+            if active < 2:
+                return self.fail("23514", "At least 2 players are needed to start.")
+            qc = body.get("question_count") or 0
+            if not 1 <= qc <= 20:
+                return self.fail("23514", "Choose between 1 and 20 questions.")
+            if not 5 <= (body.get("seconds_per_question") or 0) <= 120:
+                return self.fail("23514", "Choose 5 to 120 seconds per question.")
+            if body.get("reveal_mode") not in ("each", "end"):
+                return self.fail("23514", "Choose to reveal each answer or at the end.")
+            if not body.get("topics") and not body.get("units"):
+                return self.fail("23514", "Choose at least one topic.")
+            if not any(t in ("arena-tg", "arena-tp", "lr-guest", "lr-unit")
+                       for t in (body.get("topics") or []) + (body.get("units") or [])):
+                return self.fail("23514", "One of the chosen topics is not available.")
+            for key in list(self.room_answers):
+                if key[0] == rid:
+                    self.room_answers.pop(key, None)
+            for m in room["members"].values():
+                m.update(score=0, correct_count=0, answered_count=0, total_time_ms=0)
+            room["questions"] = [dict(q) for q in (QUESTIONS * 4)[:qc]]
+            room.update(question_count=qc,
+                        seconds_per_question=body["seconds_per_question"],
+                        reveal_mode=body["reveal_mode"],
+                        uses_premium="arena-tp" in (body.get("topics") or []),
+                        status="playing", current_index=1,
+                        started_at="2026-12-23T10:05:00+00:00",
+                        finished_at=None)
+            return httpx.Response(200, json=self.room_state(rid, actor))
+
+        if name == "arena_room_review":
+            rid = body["room"]
+            room = self.rooms.get(rid)
+            if room is None:
+                return self.fail("P0002", "No such room.")
+            if actor not in room["members"]:
+                return self.fail("42501", "You are not in this room.")
+            if room["status"] not in ("finished", "cancelled", "expired"):
+                return self.fail("23514", "Finish the game before reviewing it.")
+            state = self.room_state(rid, actor)
+            answers = self.room_answers.get((rid, actor), [])
+            state["questions"] = []
+            for idx, q in enumerate(room["questions"], 1):
+                a = next((x for x in answers if x["position"] == idx), None)
+                state["questions"].append({
+                    "position": idx, "id": q["id"], "type": q["type"],
+                    "text": q["text"], "options": q["options"], "image_path": "",
+                    "correct_answer": q["answer"], "alt_answers": q["alt_answers"],
+                    "explanation": q["explanation"],
+                    "your_answer": None if a is None else {
+                        "answer": a["answer"], "correct": a["correct"],
+                        "elapsed_ms": a["elapsed_ms"], "points": a["points"],
+                        "answered_at": a["answered_at"]}})
+            return httpx.Response(200, json=state)
+
+        if name == "arena_challenge_review":
+            cid = body["challenge"]
+            c = self.challenges.get(cid)
+            if c is None:
+                return self.fail("P0002", "No such challenge.")
+            if actor not in self.members.get(c["squad_id"], {}):
+                return self.fail("42501", "You are not in this squad.")
+            p = self.plays.get((cid, actor))
+            if p is None:
+                return self.fail("P0002", "You have not played this challenge.")
+            if p["status"] not in ("finished", "expired"):
+                return self.fail("23514", "Finish the challenge before reviewing it.")
+            answers = self.answers.get((cid, actor), [])
+            questions = []
+            for idx, q in enumerate(c["questions"], 1):
+                a = next((x for x in answers if x["position"] == idx), None)
+                questions.append({
+                    "position": idx, "id": q["id"], "type": q["type"],
+                    "text": q["text"], "options": q["options"], "image_path": "",
+                    "correct_answer": q["answer"], "alt_answers": q["alt_answers"],
+                    "explanation": q["explanation"],
+                    "your_answer": None if a is None else {
+                        "answer": a["answer"], "correct": a["correct"],
+                        "elapsed_ms": a["elapsed_ms"], "points": a["points"],
+                        "answered_at": a["answered_at"]}})
+            return httpx.Response(200, json={
+                "challenge": self.challenge_json(c, actor),
+                "play": {k: p[k] for k in (
+                    "id", "status", "score", "correct_count", "answered_count",
+                    "total_time_ms", "started_at", "finished_at")},
+                "questions": questions})
 
         if name == "arena_list_notices":
             return httpx.Response(200, json={
@@ -979,11 +1219,13 @@ def test_server_marking_matches_short_answers_and_mcqs():
 # ------------------------------------------------------------- live rooms
 def test_live_room_create_join_start_answer_and_leave(client, arena):
     denied = client.post("/v1/arena/rooms", headers=auth("good"), json={
+        "name": "Test room",
         "topics": ["arena-tg"], "question_count": 2,
         "seconds_per_question": 30, "reveal_mode": "each"})
     assert denied.status_code == 403 and "paid plan" in denied.json()["detail"]
 
     created = client.post("/v1/arena/rooms", headers=auth("rich"), json={
+        "name": "Test room",
         "topics": ["arena-tg"], "question_count": 2,
         "seconds_per_question": 30, "reveal_mode": "each"})
     assert created.status_code == 200, created.text
@@ -1062,6 +1304,7 @@ def test_live_room_create_join_start_answer_and_leave(client, arena):
 
 def test_end_reveal_hides_verdict_until_finished(client, arena):
     rid = client.post("/v1/arena/rooms", headers=auth("rich"), json={
+        "name": "Test room",
         "units": ["arena-u"], "question_count": 1,
         "seconds_per_question": 20, "reveal_mode": "end"}).json()["room"]["id"]
     code = arena.rooms[rid]["code"]
@@ -1102,14 +1345,18 @@ def test_end_reveal_hides_verdict_until_finished(client, arena):
 
 def test_live_room_input_validation_and_missing_room(client):
     assert client.post("/v1/arena/rooms", headers=auth("rich"), json={
+        "name": "Test room",
         "question_count": 2, "seconds_per_question": 30}).status_code == 422
     assert client.post("/v1/arena/rooms", headers=auth("rich"), json={
+        "name": "Test room",
         "topics": ["arena-tg"], "question_count": 0,
         "seconds_per_question": 30}).status_code == 422
     assert client.post("/v1/arena/rooms", headers=auth("rich"), json={
+        "name": "Test room",
         "topics": ["arena-tg"], "question_count": 2,
         "seconds_per_question": 30, "reveal_mode": "later"}).status_code == 422
     assert client.post("/v1/arena/rooms", headers=auth("rich"), json={
+        "name": "Test room",
         "topics": ["arena-tg"], "question_count": 2,
         "seconds_per_question": 30}).status_code == 200
     missing = "00000000-0000-0000-0000-000000000099"
@@ -1121,6 +1368,7 @@ def test_live_room_input_validation_and_missing_room(client):
     assert client.post(f"/v1/arena/rooms/{missing}/start",
                        headers=auth("good")).status_code == 404
     assert client.post("/v1/arena/rooms", headers=auth("rich"), json={
+        "name": "Test room",
         "topics": ["arena-tg"], "question_count": 51,
         "seconds_per_question": 30, "reveal_mode": "each"}).status_code == 422
 
@@ -1144,6 +1392,7 @@ def _assert_hint_shape(messages: list[dict]) -> None:
 
 def test_live_room_mutations_broadcast_private_refresh_hints(client, arena):
     created = client.post("/v1/arena/rooms", headers=auth("rich"), json={
+        "name": "Test room",
         "topics": ["arena-tg"], "question_count": 2,
         "seconds_per_question": 30, "reveal_mode": "each"})
     assert created.status_code == 200, created.text
@@ -1316,3 +1565,221 @@ def test_a_broadcast_failure_never_fails_the_arena_change(client, arena, caplog)
                 if r.name == "brainwake.store" and r.levelname == "WARNING"]
     assert any("squad_created" in w and "503" in w for w in warnings)
     assert any("squad_created" in w and "StoreError" in w for w in warnings)
+
+
+# ------------------------------------------------------- usernames/names
+def test_username_status_and_changes(client, arena):
+    status = client.get("/v1/arena/status", headers=auth("good")).json()
+    assert status["username"] == "ama_1" and status["finished_room_hours"] == 24
+    changed = client.post("/v1/arena/username", headers=auth("other"),
+                          json={"username": "  kofi_3  "})
+    assert changed.status_code == 200, changed.text
+    assert changed.json() == {"username": "kofi_3"}
+    assert arena.rpc_calls[-1][0] == "arena_set_username"
+    assert ("username_set", f"arena:user:{U3}") in _hint_pairs(arena.broadcasts)
+    assert client.post("/v1/arena/username", headers=auth("good"),
+                       json={"username": "bad name"}).status_code == 400
+    assert client.post("/v1/arena/username", headers=auth("good"),
+                       json={"username": "bora_2"}).status_code == 409
+    assert client.post("/v1/arena/username", headers=auth("good"),
+                       json={"username": ""}).status_code == 422
+    assert client.post("/v1/arena/username", json={"username": "abc"}).status_code == 401
+
+
+def test_room_needs_name_and_returns_share_link(client, arena):
+    assert client.post("/v1/arena/rooms", headers=auth("rich"), json={
+        "topics": ["arena-tg"], "question_count": 2,
+        "seconds_per_question": 30}).status_code == 422
+    assert client.post("/v1/arena/rooms", headers=auth("rich"), json={
+        "name": "   ", "topics": ["arena-tg"], "question_count": 2,
+        "seconds_per_question": 30}).status_code == 422
+    created = client.post("/v1/arena/rooms", headers=auth("rich"), json={
+        "name": "  Friday Night Quiz  ", "topics": ["arena-tg"],
+        "question_count": 2, "seconds_per_question": 30, "reveal_mode": "each"})
+    assert created.status_code == 200, created.text
+    room = created.json()["room"]
+    assert room["name"] == "Friday Night Quiz"
+    assert room["share_url"] == (
+        f"https://brainoclock.onrender.com/join.html?room={room['code']}")
+    listed = client.get("/v1/arena/rooms", headers=auth("rich")).json()["rooms"]
+    assert listed[0]["name"] == "Friday Night Quiz"
+    assert listed[0]["share_url"] == room["share_url"]
+    # The host alone cannot start a live game.
+    assert client.post(f"/v1/arena/rooms/{room['id']}/start",
+                       headers=auth("rich")).status_code == 400
+    joined = client.post("/v1/arena/rooms/join", headers=auth("good"),
+                         json={"code": room["code"]})
+    assert joined.status_code == 200
+    assert client.post(f"/v1/arena/rooms/{room['id']}/start",
+                       headers=auth("rich")).status_code == 200
+
+
+def test_room_rematch_review_and_history(client, arena):
+    created = client.post("/v1/arena/rooms", headers=auth("rich"), json={
+        "name": "Replay", "topics": ["arena-tg"], "question_count": 2,
+        "seconds_per_question": 30, "reveal_mode": "each"}).json()
+    rid, code = created["room"]["id"], created["room"]["code"]
+    client.post("/v1/arena/rooms/join", headers=auth("good"), json={"code": code})
+    client.post(f"/v1/arena/rooms/{rid}/start", headers=auth("rich"))
+    # A running room cannot be reviewed or rematched yet.
+    assert client.get(f"/v1/arena/rooms/{rid}/review",
+                      headers=auth("good")).status_code == 400
+    assert client.post(f"/v1/arena/rooms/{rid}/rematch", headers=auth("rich"),
+                       json={"topics": ["arena-tg"], "question_count": 1,
+                             "seconds_per_question": 15}).status_code == 400
+    arena.rooms[rid]["status"] = "finished"
+    arena.rooms[rid]["finished_at"] = "2026-12-23T10:02:00+00:00"
+
+    history = client.get("/v1/arena/history", headers=auth("good"))
+    assert history.status_code == 200
+    rows = history.json()["rooms"]
+    assert rows[0]["id"] == rid and rows[0]["name"] == "Replay"
+    assert rows[0]["can_review"] is True and rows[0]["kind"] == "room"
+
+    review = client.get(f"/v1/arena/rooms/{rid}/review", headers=auth("good"))
+    assert review.status_code == 200
+    body = review.json()
+    assert len(body["questions"]) == 2
+    assert body["questions"][0]["correct_answer"] == "Adrenaline"
+    assert body["questions"][0]["your_answer"] is None
+
+    before = len(arena.broadcasts)
+    assert client.post(f"/v1/arena/rooms/{rid}/rematch", headers=auth("good"),
+                       json={"topics": ["arena-tg"], "question_count": 1,
+                             "seconds_per_question": 15}).status_code == 403
+    rematch = client.post(f"/v1/arena/rooms/{rid}/rematch", headers=auth("rich"),
+                          json={"topics": ["arena-tg"], "question_count": 1,
+                                "seconds_per_question": 15, "reveal_mode": "end"})
+    assert rematch.status_code == 200, rematch.text
+    fresh = rematch.json()
+    assert fresh["room"]["id"] == rid and fresh["room"]["code"] == code
+    assert fresh["room"]["status"] == "playing"
+    assert fresh["room"]["name"] == "Replay"
+    assert fresh["room"]["question_count"] == 1
+    assert fresh["room"]["reveal_mode"] == "end"
+    assert arena.rooms[rid]["members"][U2]["score"] == 0
+    assert arena.rooms[rid]["members"][U1]["score"] == 0
+    assert ("room_rematched", f"arena:room:{rid}") in _hint_pairs(arena.broadcasts[before:])
+
+
+def test_challenge_review_and_history(client, arena):
+    sid = client.post("/v1/arena/squads", headers=auth("good"),
+                      json={"name": "Reviewers"}).json()["squad"]["id"]
+    cid = client.post(f"/v1/arena/squads/{sid}/challenges", headers=auth("good"),
+                      json={"topics": ["arena-tg"], "question_count": 2,
+                            "deadline": future()}).json()["id"]
+    client.post(f"/v1/arena/challenges/{cid}/start", headers=auth("good"))
+    for _ in range(2):
+        q = client.get(f"/v1/arena/challenges/{cid}/question",
+                       headers=auth("good")).json()["question"]
+        client.post(f"/v1/arena/challenges/{cid}/answer", headers=auth("good"), json={
+            "question_id": q["id"],
+            "answer": "Adrenaline" if q["id"] == "q-saq" else "Atenolol",
+            "client_answer_id": str(uuid.uuid4())})
+    history = client.get("/v1/arena/history", headers=auth("good")).json()
+    row = next(r for r in history["challenges"] if r["challenge_id"] == cid)
+    assert row["can_review"] is True and row["squad_name"] == "Reviewers"
+    review = client.get(f"/v1/arena/challenges/{cid}/review", headers=auth("good"))
+    assert review.status_code == 200, review.text
+    body = review.json()
+    assert body["challenge"]["id"] == cid
+    assert body["play"]["status"] == "finished"
+    assert len(body["questions"]) == 2
+    assert body["questions"][0]["correct_answer"] == "Adrenaline"
+    assert body["questions"][0]["your_answer"]["correct"] is True
+    # Another squad member who did not play gets 404.
+    client.post("/v1/arena/squads/join", headers=auth("rich"),
+                json={"code": arena.squads[sid]["invite_code"]})
+    assert client.get(f"/v1/arena/challenges/{cid}/review",
+                      headers=auth("rich")).status_code == 404
+
+
+# --------------------------------------------------------------- squads
+def test_squad_chat_permissions_and_delete(client, arena):
+    sid = client.post("/v1/arena/squads", headers=auth("good"),
+                      json={"name": "Chatty"}).json()["squad"]["id"]
+    code = arena.squads[sid]["invite_code"]
+    client.post("/v1/arena/squads/join", headers=auth("rich"), json={"code": code})
+    # Non-members cannot read or send.
+    assert client.get(f"/v1/arena/squads/{sid}/messages",
+                      headers=auth("other")).status_code == 403
+    assert client.post(f"/v1/arena/squads/{sid}/messages", headers=auth("other"),
+                       json={"body": "hello"}).status_code == 403
+    assert client.post(f"/v1/arena/squads/{sid}/messages", headers=auth("good"),
+                       json={"body": ""}).status_code == 422
+    assert client.post(f"/v1/arena/squads/{sid}/messages", headers=auth("good"),
+                       json={"body": "x" * 1001}).status_code == 422
+    before = len(arena.broadcasts)
+    sent = client.post(f"/v1/arena/squads/{sid}/messages", headers=auth("rich"),
+                       json={"body": "  Anyone revising tonight?  "})
+    assert sent.status_code == 200, sent.text
+    msg = sent.json()["message"]
+    assert msg["body"] == "Anyone revising tonight?"
+    assert msg["is_you"] is True and msg["can_delete"] is False
+    assert ("squad_message_sent", f"arena:squad:{sid}") in _hint_pairs(arena.broadcasts[before:])
+    listed = client.get(f"/v1/arena/squads/{sid}/messages", headers=auth("good"))
+    assert listed.status_code == 200
+    rows = listed.json()["messages"]
+    assert len(rows) == 1 and rows[0]["can_delete"] is True
+    assert rows[0]["display_name"] == "Bora"
+    # A member cannot delete the owner's or anyone else's message.
+    owner_msg = client.post(f"/v1/arena/squads/{sid}/messages", headers=auth("good"),
+                            json={"body": "Yes!"}).json()["message"]
+    assert client.delete(f"/v1/arena/squads/{sid}/messages/{owner_msg['id']}",
+                         headers=auth("rich")).status_code == 403
+    before = len(arena.broadcasts)
+    deleted = client.delete(f"/v1/arena/squads/{sid}/messages/{msg['id']}",
+                            headers=auth("good"))
+    assert deleted.status_code == 200 and deleted.json()["deleted"] is True
+    assert ("squad_message_deleted", f"arena:squad:{sid}") in _hint_pairs(arena.broadcasts[before:])
+    assert len(client.get(f"/v1/arena/squads/{sid}/messages",
+                          headers=auth("good")).json()["messages"]) == 1
+
+
+def test_squad_member_removal_and_cleanup(client, arena):
+    sid = client.post("/v1/arena/squads", headers=auth("good"),
+                      json={"name": "Cleanup"}).json()["squad"]["id"]
+    code = arena.squads[sid]["invite_code"]
+    for key in ("rich", "other"):
+        client.post("/v1/arena/squads/join", headers=auth(key), json={"code": code})
+    client.post(f"/v1/arena/squads/{sid}/messages", headers=auth("rich"),
+                json={"body": "leaving soon"})
+    cid = client.post(f"/v1/arena/squads/{sid}/challenges", headers=auth("good"),
+                      json={"topics": ["arena-tg"], "question_count": 1,
+                            "deadline": future()}).json()["id"]
+    client.post(f"/v1/arena/challenges/{cid}/start", headers=auth("rich"))
+    # A plain member cannot remove someone else.
+    assert client.post(f"/v1/arena/squads/{sid}/members/{U3}/remove",
+                       headers=auth("rich")).status_code == 403
+    # The owner is never removed.
+    assert client.post(f"/v1/arena/squads/{sid}/members/{U1}/remove",
+                       headers=auth("good")).status_code == 400
+    before = len(arena.broadcasts)
+    removed = client.post(f"/v1/arena/squads/{sid}/members/{U2}/remove",
+                          headers=auth("good"))
+    assert removed.status_code == 200, removed.text
+    assert removed.json() == {"removed": True, "user_id": U2}
+    assert {("squad_member_removed", f"arena:squad:{sid}"),
+            ("squad_member_removed", f"arena:user:{U2}")} == {
+                p for p in _hint_pairs(arena.broadcasts[before:])
+                if p[0] == "squad_member_removed"}
+    assert client.get(f"/v1/arena/squads/{sid}", headers=auth("rich")).status_code == 403
+    assert client.get(f"/v1/arena/squads/{sid}/messages",
+                      headers=auth("rich")).status_code == 403
+    # Removed member's messages/plays are gone, remaining members stay.
+    remaining = client.get(f"/v1/arena/squads/{sid}/messages",
+                           headers=auth("good")).json()["messages"]
+    assert remaining == []
+    assert U3 in arena.members[sid] and U1 in arena.members[sid]
+    # An app admin can also remove members.
+    arena.profiles[U3]["role"] = "admin"
+    assert client.post(f"/v1/arena/squads/{sid}/members/{U1}/remove",
+                       headers=auth("other")).status_code == 400
+    other_sid = client.post("/v1/arena/squads", headers=auth("other"),
+                            json={"name": "Admin test"}).json()["squad"]["id"]
+    client.post("/v1/arena/squads/join", headers=auth("good"),
+                json={"code": arena.squads[other_sid]["invite_code"]})
+    done = client.post(f"/v1/arena/squads/{other_sid}/members/{U1}/remove",
+                       headers=auth("other"))
+    assert done.status_code == 200
+    assert U1 not in arena.members[other_sid]

@@ -23,14 +23,18 @@ the token is the one Supabase gives the app when the user signs in.
 | `POST /v1/pay/start` | `{"tier", "period", "code", "method": "mpesa" or "card", "phone"}` | M-Pesa: `{"reference", "status": "pending", "message"}`; card: `{"reference", "status": "pending", "url", "done_url"}`; free with a code: `{"reference", "status": "paid", ...}` |
 | `GET /v1/pay/verify?reference=...` | - | `{"status": "pending", "paid" or "failed", "premium", "tier", "tier_name", "expires"}` |
 | `POST /v1/pay/webhook` | Paystack's message, signed | `{"ok": true}` (no sign-in) |
-| `GET /v1/arena/status` | - | `{"can_host", "premium_questions", "room_max_players", "max_live_rooms", "lobby_minutes", "retention_minutes", "max_questions", "min_seconds", "max_seconds", "squad_max_members", "squad_min_answers", "timezone", "code_alphabet"}` |
-| `GET /v1/arena/rooms` | - | `{"rooms": [{"id", "code", "host_name", "status", "question_count", "seconds_per_question", "reveal_mode", "uses_premium", "current_index", "is_host", "player_count", "your_score", ...}]}` (my active/recent rooms) |
-| `POST /v1/arena/rooms` | `{"topics"?: [ids], "units"?: [ids], "question_count", "seconds_per_question", "reveal_mode": "each" or "end"}` | room state (host only; checks `account_is_paid()` on every call) |
+| `GET /v1/arena/status` | - | `{"can_host", "premium_questions", "username", "room_max_players", "max_live_rooms", "lobby_minutes", "retention_minutes", "finished_room_hours", "max_questions", "min_seconds", "max_seconds", "squad_max_members", "squad_min_answers", "timezone", "code_alphabet"}` (`username` is null until chosen) |
+| `POST /v1/arena/username` | `{"username"}` (3-20 letters, digits or underscores, unique case-insensitive) | `{"username"}` |
+| `GET /v1/arena/history` | - | `{"rooms": [...], "challenges": [...]}` for Reports > Arena, each with `can_review` |
+| `GET /v1/arena/rooms` | - | `{"rooms": [{"id", "code", "name", "share_url", "host_name", "status", "question_count", "seconds_per_question", "reveal_mode", "uses_premium", "current_index", "is_host", "player_count", "your_score", ...}]}` (my active/recent rooms) |
+| `POST /v1/arena/rooms` | `{"name" (1-60 chars), "topics"?: [ids], "units"?: [ids], "question_count", "seconds_per_question", "reveal_mode": "each" or "end"}` | room state (host only; checks `account_is_paid()` on every call) |
 | `POST /v1/arena/rooms/join` | `{"code"}` (6 characters, case-insensitive) | room state; lobby only |
 | `GET /v1/arena/rooms/{id}` | - | `{"room", "players", "you", "question", "your_answer", "results"}`; `question` is the current live question only, `results` fills once finished |
 | `GET /v1/arena/rooms/{id}/question` | - | `{"status", "finished", "started", "question_count", "position", "answered", "question_started_at", "deadline", "server_time", "question"}` (lightweight live question; null once answered/ended) |
-| `POST /v1/arena/rooms/{id}/start` | - | room state (host starts the countdown) |
+| `POST /v1/arena/rooms/{id}/start` | - | room state (host starts the countdown; at least 2 active players) |
 | `POST /v1/arena/rooms/{id}/answer` | `{"question_id", "answer", "client_answer_id"}` | `{"reveal_mode", "room_status", "finished", "answer": {"position", "question_id", "submitted", "correct", "elapsed_ms", "points", "correct_answer", "alt_answers", "explanation"}}`; in reveal-at-end rooms the verdict/key fields are withheld until the room ends |
+| `POST /v1/arena/rooms/{id}/rematch` | `{"topics"?: [ids], "units"?: [ids], "question_count", "seconds_per_question", "reveal_mode": "each" or "end"}` | fresh room state in the same finished room/code (host only; same players, reset scores, new questions/setup) |
+| `GET /v1/arena/rooms/{id}/review` | - | `{"room", "questions": [...]}` with your answer, correct answer and explanation (finished/cancelled/expired rooms within the expiry window) |
 | `POST /v1/arena/rooms/{id}/leave` | - | `{"left", "room_ended", "status"}` (host leaving ends the room) |
 | `GET /v1/arena/squads` | - | `{"squads": [squad summaries]}` |
 | `POST /v1/arena/squads` | `{"name", "ranking_stats": ["correct_answers", ...]}` | `{"squad", "members", "pending_proposals", "my_pending", "open_challenges", "unread_notices"}` |
@@ -38,11 +42,16 @@ the token is the one Supabase gives the app when the user signs in.
 | `GET /v1/arena/squads/{id}` | - | the squad detail |
 | `POST /v1/arena/squads/{id}/update` | `{"name"?, "ranking_stats"?}` | the squad detail (owner only) |
 | `POST /v1/arena/squads/{id}/leave` | - | `{"left", "deleted", "new_owner_id"?}` |
+| `POST /v1/arena/squads/{id}/members/{user_id}/remove` | - | `{"removed": true, "user_id"}` (owner or app admin; never the owner) |
+| `GET /v1/arena/squads/{id}/messages?limit=50&before=...` | - | `{"squad_id", "messages": [{"id", "user_id", "display_name", "is_you", "body", "created_at", "can_delete"}]}` (members only) |
+| `POST /v1/arena/squads/{id}/messages` | `{"body"}` (plain text 1-1000 chars) | `{"message": {...}}` (members only) |
+| `DELETE /v1/arena/squads/{id}/messages/{message_id}` | - | `{"deleted": true, "id", "squad_id"}` (owner or app admin) |
 | `GET /v1/arena/squads/{id}/board?period=week\|month\|all` | - | `{"period", "timezone", "ranking_stats", "min_answers", "rows": [{"rank", "display_name", "is_you", stats...}]}` |
 | `GET /v1/arena/squads/{id}/challenges` | - | `{"open", "pending", "is_owner", "squad_id"}` |
 | `POST /v1/arena/squads/{id}/challenges` | `{"topics": [ids], "question_count", "deadline" (ISO with timezone)}` | challenge JSON (pending for a member, open when the owner posts) |
 | `POST /v1/arena/challenges/{id}/decide` | `{"approve": bool}` | challenge JSON (owner only) |
 | `GET /v1/arena/challenges/{id}` | - | `{"challenge", "board"}` |
+| `GET /v1/arena/challenges/{id}/review` | - | `{"challenge", "play", "questions": [...]}` with your answer, correct answer and explanation (finished/expired plays) |
 | `POST /v1/arena/challenges/{id}/start` | - | `{"challenge", "play"}` |
 | `GET /v1/arena/challenges/{id}/question` | - | `{"finished", "play", "question": {"id", "type", "text", "options", "image_path", "position"}}` (one at a time, no answer key) |
 | `POST /v1/arena/challenges/{id}/answer` | `{"question_id", "answer", "client_answer_id"}` | `{"play", "answer": {"correct", "points", "elapsed_ms", "correct_answer", "alt_answers", "explanation"}, "finished"}` |
@@ -62,9 +71,12 @@ started/ended, or not the live/next question, `422` request too big or
 malformed, `429` daily limit reached or too many requests in a minute,
 `503` AI switched off, Arena unavailable, or the database unreachable.
 
-Arena responses contain display names only, never email addresses or
-account plans. The server marks answers; the phone never receives a
-question's answer key until it has answered that question.
+Arena responses contain display names and usernames (where used as
+handles), never email addresses or account plans. The server marks
+answers; the phone never receives a question's answer key until it has
+answered that question (or the room/challenge is finished and it is
+reviewing). Finished-room retention follows
+`app_config.arena_finished_room_hours` (24 by default).
 
 After a successful Arena change the API also queues best-effort private
 Realtime Broadcast refresh hints (`{"kind", "at"}` only, never question,

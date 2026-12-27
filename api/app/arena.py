@@ -1,13 +1,17 @@
 """Arena: live rooms (Challenge), squads and their async challenges.
 
-    GET  /v1/arena/status                         what the app may show
+    GET  /v1/arena/status                         what the app may show (incl. username)
+    POST /v1/arena/username                       claim or change my username
+    GET  /v1/arena/history                        my room + challenge attempts
     GET  /v1/arena/rooms                          my active/recent rooms
-    POST /v1/arena/rooms                          host: open a live room
+    POST /v1/arena/rooms                          host: open a named live room
     POST /v1/arena/rooms/join                     join by 6-character code
     GET  /v1/arena/rooms/{id}                     room state + live question
     GET  /v1/arena/rooms/{id}/question            lightweight live question
-    POST /v1/arena/rooms/{id}/start               host: start the countdown
+    POST /v1/arena/rooms/{id}/start               host: start (needs 2+ players)
     POST /v1/arena/rooms/{id}/answer              answer the live question
+    POST /v1/arena/rooms/{id}/rematch             host: fresh game, same room/code
+    GET  /v1/arena/rooms/{id}/review              full question + answer review
     POST /v1/arena/rooms/{id}/leave               leave / host ends the room
     GET  /v1/arena/squads                         my squads
     POST /v1/arena/squads                         make a squad
@@ -15,11 +19,16 @@
     GET  /v1/arena/squads/{id}                    one squad + members
     POST /v1/arena/squads/{id}/update             owner: name / ranked stats
     POST /v1/arena/squads/{id}/leave              leave (hands over ownership)
+    POST /v1/arena/squads/{id}/members/{user}/remove  owner/admin: remove member
+    GET  /v1/arena/squads/{id}/messages           member-only squad chat
+    POST /v1/arena/squads/{id}/messages           send a plain-text message
+    DELETE /v1/arena/squads/{id}/messages/{msg}   owner/admin: delete a message
     GET  /v1/arena/squads/{id}/board              week / month / all-time
     GET  /v1/arena/squads/{id}/challenges         open + pending proposals
     POST /v1/arena/squads/{id}/challenges         propose or (owner) post one
     POST /v1/arena/challenges/{id}/decide         owner: approve / reject
     GET  /v1/arena/challenges/{id}                challenge + results board
+    GET  /v1/arena/challenges/{id}/review         full question + answer review
     POST /v1/arena/challenges/{id}/start          begin my play
     GET  /v1/arena/challenges/{id}/question       next question (one at a time)
     POST /v1/arena/challenges/{id}/answer         answer the open question
@@ -31,9 +40,9 @@
     POST /v1/arena/reports                        report someone in a room/squad
 
 Every call is signed in and goes through a service-role database function
-(0029_arena_squads.sql, 0030_arena_live_rooms.sql). The phone never reads
-Arena tables directly, never receives an answer key before it answers, and
-never sees an email address.
+(0031_arena_upgrade.sql and earlier). The phone never reads Arena tables
+directly, never receives an answer key before it answers or the game reveals
+it, and never sees an email address.
 """
 
 import logging
@@ -43,7 +52,7 @@ from datetime import datetime, timezone
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Request
 from pydantic import BaseModel, Field, StringConstraints, field_validator, model_validator
 
 from .store import RpcError, Store, User
@@ -55,7 +64,7 @@ ShortText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1
 
 # --------------------------------------------------------------- models
 
-class RoomCreate(BaseModel):
+class RoomSetup(BaseModel):
     topics: list[ShortText] = Field(default_factory=list, max_length=50)
     units: list[ShortText] = Field(default_factory=list, max_length=50)
     question_count: int = Field(ge=1, le=50)
@@ -67,6 +76,22 @@ class RoomCreate(BaseModel):
         if not self.topics and not self.units:
             raise ValueError("Choose at least one topic or unit.")
         return self
+
+
+class RoomCreate(RoomSetup):
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)]
+
+
+class RoomRematch(RoomSetup):
+    pass
+
+
+class UsernameRequest(BaseModel):
+    username: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40)]
+
+
+class SquadMessageCreate(BaseModel):
+    body: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
 
 
 class RoomJoin(BaseModel):
@@ -423,7 +448,7 @@ def build_router(caller) -> APIRouter:
                              actor=user.id, topics=body.topics, units=body.units,
                              question_count=body.question_count,
                              seconds_per_question=body.seconds_per_question,
-                             reveal_mode=body.reveal_mode)
+                             reveal_mode=body.reveal_mode, room_name=body.name)
         room_id = result["room"]["id"]
         _hint(background_tasks, store, "room_created",
               _room_channel(room_id), _user_channel(user.id))
@@ -499,6 +524,38 @@ def build_router(caller) -> APIRouter:
                 }
         return result
 
+    @router.post("/rooms/{room_id}/rematch")
+    async def rematch_room(room_id: UUID, body: RoomRematch, request: Request,
+                           background_tasks: BackgroundTasks, user: User = caller):
+        store = request.app.state.store
+        result = await _call(store, "arena_rematch_room",
+                             actor=user.id, room=str(room_id),
+                             topics=body.topics, units=body.units,
+                             question_count=body.question_count,
+                             seconds_per_question=body.seconds_per_question,
+                             reveal_mode=body.reveal_mode)
+        _hint(background_tasks, store, "room_rematched", _room_channel(str(room_id)))
+        return result
+
+    @router.get("/rooms/{room_id}/review")
+    async def review_room(room_id: UUID, request: Request, user: User = caller):
+        return await _call(request.app.state.store, "arena_room_review",
+                           actor=user.id, room=str(room_id))
+
+    # ------------------------------------------------------------- history
+    @router.get("/history")
+    async def arena_history(request: Request, user: User = caller):
+        return await _call(request.app.state.store, "arena_history", actor=user.id)
+
+    @router.post("/username")
+    async def set_username(body: UsernameRequest, request: Request,
+                           background_tasks: BackgroundTasks, user: User = caller):
+        store = request.app.state.store
+        result = await _call(store, "arena_set_username",
+                             actor=user.id, new_username=body.username)
+        _hint(background_tasks, store, "username_set", _user_channel(user.id))
+        return result
+
     # ------------------------------------------------------------- squads
     @router.get("/status")
     async def arena_status(request: Request, user: User = caller):
@@ -557,6 +614,50 @@ def build_router(caller) -> APIRouter:
         _hint(background_tasks, store, "squad_left", *channels)
         return result
 
+    @router.post("/squads/{squad_id}/members/{user_id}/remove")
+    async def remove_squad_member(squad_id: UUID, user_id: UUID, request: Request,
+                                  background_tasks: BackgroundTasks, user: User = caller):
+        store = request.app.state.store
+        result = await _call(store, "arena_remove_squad_member",
+                             actor=user.id, squad_id=str(squad_id),
+                             member_id=str(user_id))
+        _hint(background_tasks, store, "squad_member_removed",
+              _squad_channel(str(squad_id)), _user_channel(str(user_id)))
+        return result
+
+    @router.get("/squads/{squad_id}/messages")
+    async def list_squad_messages(
+        squad_id: UUID,
+        request: Request,
+        before: str | None = Query(None, max_length=64),
+        limit: int = Query(50, ge=1, le=100),
+        user: User = caller,
+    ):
+        return await _call(request.app.state.store, "arena_list_squad_messages",
+                           actor=user.id, squad_id=str(squad_id),
+                           before=before, max_rows=limit)
+
+    @router.post("/squads/{squad_id}/messages")
+    async def send_squad_message(squad_id: UUID, body: SquadMessageCreate,
+                                 request: Request, background_tasks: BackgroundTasks,
+                                 user: User = caller):
+        store = request.app.state.store
+        result = await _call(store, "arena_send_squad_message",
+                             actor=user.id, squad_id=str(squad_id), body=body.body)
+        _hint(background_tasks, store, "squad_message_sent",
+              _squad_channel(str(squad_id)))
+        return result
+
+    @router.delete("/squads/{squad_id}/messages/{message_id}")
+    async def delete_squad_message(squad_id: UUID, message_id: UUID, request: Request,
+                                   background_tasks: BackgroundTasks, user: User = caller):
+        store = request.app.state.store
+        result = await _call(store, "arena_delete_squad_message",
+                             actor=user.id, message_id=str(message_id))
+        _hint(background_tasks, store, "squad_message_deleted",
+              _squad_channel(str(squad_id)))
+        return result
+
     @router.get("/squads/{squad_id}/board")
     async def squad_board(squad_id: UUID, request: Request, period: str = "week",
                           user: User = caller):
@@ -599,6 +700,11 @@ def build_router(caller) -> APIRouter:
     async def challenge_board(challenge_id: UUID, request: Request, user: User = caller):
         return await _call(request.app.state.store, "arena_challenge_board",
                            actor=user.id, challenge_id=str(challenge_id))
+
+    @router.get("/challenges/{challenge_id}/review")
+    async def review_challenge(challenge_id: UUID, request: Request, user: User = caller):
+        return await _call(request.app.state.store, "arena_challenge_review",
+                           actor=user.id, challenge=str(challenge_id))
 
     @router.post("/challenges/{challenge_id}/start")
     async def start_challenge(challenge_id: UUID, request: Request,

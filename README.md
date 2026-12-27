@@ -52,16 +52,20 @@ What each page does:
   by plan, and who is on which plan. Plans (names, prices, what they
   offer) and discount codes are under Settings, Plans and codes. See
   `docs/PAYMENTS.md` for setting up Paystack.
-- **Accounts** (owner): everyone who signed up, with search; change a
+- **Accounts** (owner): everyone who signed up, with search by email,
+  name or username; each account shows its Arena username; change a
   role or plan; delete an account and its data.
-- **Settings** (owner), in two tabs. *AI providers*: add as many as you
+- **Settings** (owner), in four tabs. *AI providers*: add as many as you
   like (Gemini, Groq, OpenAI, OpenRouter, Anthropic, or anything that
   speaks the OpenAI format), each with its own key, model and weight;
   switch them on or off; test a key before saving. The server uses the
   switched-on ones in turn (weighted round robin) and moves to the next
   if one fails. Keys can be replaced or removed, never read back.
   *AI limits*: daily limits for free and premium users, and an AI
-  on/off switch.
+  on/off switch. *Arena*: app-wide Arena and squad limits, including the
+  maximum questions per room/challenge and the finished-room expiry
+  window (24 hours by default). *Plans and codes*: plans and discount
+  codes.
 
 To look at the site without signing in or touching real data, open
 `admin/soma/preview.html`: the same pages on made-up data kept in memory.
@@ -73,7 +77,7 @@ person may do.
 ## Layout
 
 ```
-admin/                 the admin website
+admin/                 the admin website and public invite landing page (join.html)
 api/                   the API server (FastAPI) and its tests
 supabase/migrations/   the database, in order:
   0001_schema.sql        tables
@@ -103,6 +107,7 @@ supabase/migrations/   the database, in order:
   0028_arena.sql         Arena rooms, reports, Realtime channel rules
   0029_arena_squads.sql  squad challenges, members, notices and boards
   0030_arena_live_rooms.sql  live-room rooms, questions, players and scoring
+  0031_arena_upgrade.sql  unique usernames, named rooms/rematch/reviews, chat, member removal
 supabase/outlines/     the outline of a unit (sections and topics), as SQL
   0016_one_row_per_phone.sql  a reinstalled app is the same phone, not a new one
 supabase/seed.sql      the app's bundled questions, as rows (generated)

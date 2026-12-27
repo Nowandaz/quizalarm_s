@@ -1422,7 +1422,7 @@ async function pageFlags(main) {
 
 async function pageUsers(main) {
   const body = h('tbody', {});
-  const search = h('input', { type: 'search', placeholder: 'Search by email or name', style: 'max-width:420px' });
+  const search = h('input', { type: 'search', placeholder: 'Search by email, name or username', style: 'max-width:420px' });
   let timer = null;
 
   const tiers = ok(await db.from('tiers').select('id, name').order('sort_order'));
@@ -1460,6 +1460,7 @@ async function pageUsers(main) {
 
       return h('tr', {},
         h('td', {}, h('b', {}, u.email || '(no email)'), mine && h('span', { class: 'pill accent', style: 'margin-left:8px' }, 'You'),
+          h('div', { class: 'small' }, u.username ? `@${u.username}` : h('span', { class: 'muted' }, 'No username yet')),
           u.display_name && h('div', { class: 'muted small' }, u.display_name)),
         h('td', {}, role),
         h('td', {}, h('div', { class: 'row' }, plan, expiry)),
@@ -1953,16 +1954,20 @@ function providerDialog(provider) {
 }
 
 async function pageSettings(main, tab) {
-  const current = ['limits', 'premium'].includes(tab) ? tab : 'providers';
+  const current = ['limits', 'arena', 'premium'].includes(tab) ? tab : 'providers';
   const tabs = h('div', { class: 'tabs' },
     h('a', { class: current === 'providers' ? 'on' : '', href: '#/settings/providers' }, icon('spark'), 'AI providers'),
     h('a', { class: current === 'limits' ? 'on' : '', href: '#/settings/limits' }, icon('gauge'), 'AI limits'),
+    h('a', { class: current === 'arena' ? 'on' : '', href: '#/settings/arena' }, icon('users'), 'Arena'),
     h('a', { class: current === 'premium' ? 'on' : '', href: '#/settings/premium' }, icon('card'), 'Plans and codes'));
   const body = h('div', {});
   fill(main, pageHead('Settings', 'Only owners see this page.'), tabs, body);
   if (current === 'limits') {
     await settingsRows(body, (key) => key.startsWith('ai_'), 'AI limits',
       'How much AI each person may use, and a switch for all AI features.');
+  } else if (current === 'arena') {
+    await settingsRows(body, (key) => key.startsWith('arena_') || key.startsWith('squad_'), 'Arena and squads',
+      'Limits for live rooms, challenges, squads and chat. The maximum questions setting caps every Arena room and challenge; finished rooms stay available for review for the finished-room hours window (24 hours by default).');
   } else if (current === 'premium') {
     await settingsPlans(body);
   } else {
